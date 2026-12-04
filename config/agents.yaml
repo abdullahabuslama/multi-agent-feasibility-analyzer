@@ -35,7 +35,15 @@ technical:
   prompt_file: system_messages/technical.md
   tools: [search_company_docs, web_search]
   llm:
+    model: nvidia/nemotron-3.5-super-vl:free
+    provider: OpenRouter
     temperature: 0.2
+    # [CHANGE] TechnicalFinding has more fields than the base AgentFinding (10 vs 6),
+    # so the LLM generates a longer JSON response. Without a sufficient max_tokens budget
+    # the response is truncated mid-JSON, which causes Groq to return json_validate_failed.
+    # 4096 tokens gives enough room for all fields (requirements, dependencies, evidence, etc.)
+    # while staying within Groq free-tier limits per request.
+    max_tokens: 4096
 
 financial:
   class_path: src.agents.financial.FinancialAgent
@@ -106,3 +114,6 @@ reporter:
   tools: []
   llm:
     temperature: 0.3
+    # [CHANGE] Give ReporterAgent enough output budget to finish the Markdown report
+    # without mid-JSON truncation while avoiding excessive token reservation.
+    max_tokens: 2500

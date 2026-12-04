@@ -23,14 +23,17 @@ workflow:
 # What each agent is asked to do. The supervisor reads these when it writes
 # the briefs, and each agent can read its own entry.
 tasks:
+  # [CHANGE] Sharpened `technical` task description and expected_output to align with
+  # `TechnicalFinding` fields and keep security constraints scoped to engineering build rules.
   technical:
     description: >
-      Assess if the company can implement the idea: required technologies
-      and infrastructure, dependencies on existing systems and APIs, data
-      requirements, security constraints, and implementation complexity.
+      Assess if the company can build and run the idea using its current stack,
+      internal/external APIs, data flows, engineering team, and hard technical
+      security/policy constraints (leaving risk scoring to the risk agent).
     expected_output: >
-      Requirements, dependencies, constraints, key assumptions, missing
-      information, and a feasibility score from 0 to 10.
+      Feasibility verdict, complexity level, required technologies, system/API
+      dependencies, data requirements, technical security constraints, key
+      assumptions, missing information, evidence, and a feasibility score (0-10).
 
   financial:
     description: >
