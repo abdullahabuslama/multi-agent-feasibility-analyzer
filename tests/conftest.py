@@ -23,7 +23,7 @@ from api.app import app
 from api.dependencies import get_run_store
 from src.agents import base as agents_base
 from src.memory import long_term
-from src.orchestrator.state import AgentBrief, AgentFinding, BusinessIdea, FindingStatus, TaskPlan
+from src.orchestrator.state import AgentBrief, AgentFinding, BusinessIdea, FinalReport, FindingStatus, TaskPlan
 from src.runs.store import RunStore
 
 SAMPLE_IDEA = BusinessIdea(
@@ -43,6 +43,9 @@ FAKE_PLAN = TaskPlan(
 # Signed with a wrong name and status on purpose: the agent must overwrite both.
 FAKE_FINDING = AgentFinding(agent="written-by-llm", status=FindingStatus.PENDING, summary="Canned finding.")
 
+# [CHANGE] Default FinalReport answer for FakeChatModel now that ReporterAgent calls the LLM.
+FAKE_REPORT = FinalReport(markdown="# Feasibility report\n\nCanned feasibility report.")
+
 
 class FakeChatModel:
     """Stands in for a real chat model.
@@ -60,7 +63,15 @@ class FakeChatModel:
     def with_structured_output(self, schema: type[BaseModel], **_: Any) -> RunnableLambda:
         def answer(messages: list[BaseMessage]) -> BaseModel:
             self.seen.append(messages)
-            return self.answers[schema]
+            # Direct hit.
+            if schema in self.answers:
+                return self.answers[schema]
+            # [CHANGE] Support AgentFinding subclasses (e.g. TechnicalFinding) when a test
+            # only populates the base AgentFinding answer in `fake_llm.answers`.
+            for base in schema.__mro__[1:]:
+                if base in self.answers:
+                    return schema.model_validate(self.answers[base].model_dump())
+            raise KeyError(schema)
 
         return RunnableLambda(answer)
 
@@ -71,7 +82,7 @@ class FakeChatModel:
 
 @pytest.fixture(autouse=True)
 def fake_llm(monkeypatch: pytest.MonkeyPatch) -> FakeChatModel:
-    model = FakeChatModel({TaskPlan: FAKE_PLAN, AgentFinding: FAKE_FINDING})
+    model = FakeChatModel({TaskPlan: FAKE_PLAN, AgentFinding: FAKE_FINDING, FinalReport: FAKE_REPORT})
     monkeypatch.setattr(agents_base, "get_chat_model", lambda _params=None: model)
     return model
 
