@@ -24,7 +24,9 @@ def test_analyst_posts_done_finding_under_its_own_name(name: str) -> None:
 
     finding = update["findings"][name]
     assert finding.agent == name
-    assert finding.status == FindingStatus.DONE
+    # The default fake LLM supplies no research evidence. Competitor fails closed.
+    expected = FindingStatus.FAILED if name == "competitor" else FindingStatus.DONE
+    assert finding.status == expected
 
 
 def test_supervisor_posts_plan_with_only_known_agents() -> None:

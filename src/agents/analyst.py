@@ -43,6 +43,8 @@ logger = get_logger(__name__)
 
 
 class AnalystAgent(BaseAgent):
+    max_tool_rounds = MAX_TOOL_ROUNDS
+
     def analyze(self, state: FeasibilityState) -> AgentFinding:
         messages = self._research([SystemMessage(self.system_prompt), HumanMessage(self._request(state))])
         emit(EventKind.LLM_CALLED, self.name, purpose="final_answer")
@@ -80,7 +82,7 @@ class AnalystAgent(BaseAgent):
             return messages
         model = self.llm.bind_tools(self.tools)
         tools_by_name = {tool.name: tool for tool in self.tools}
-        for round_number in range(1, MAX_TOOL_ROUNDS + 1):
+        for round_number in range(1, self.max_tool_rounds + 1):
             emit(EventKind.LLM_CALLED, self.name, purpose="research", round=round_number)
             reply: AIMessage = model.invoke(messages)
             messages = [*messages, reply]

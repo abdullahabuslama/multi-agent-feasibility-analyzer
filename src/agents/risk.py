@@ -21,7 +21,19 @@ more fields than AgentFinding has, subclass AgentFinding and set
 """
 
 from src.agents.analyst import AnalystAgent
+from src.agents.request import format_request
+from src.memory import blackboard
+from src.orchestrator.state import FeasibilityState
 
 
 class RiskAgent(AnalystAgent):
-    pass
+    def _request(self, state: FeasibilityState) -> str:
+        request = super()._request(state)
+        competitor = blackboard.read_findings(state).get("competitor")
+        if competitor is None:
+            return request
+
+        details = format_request({
+            "Structured competitor finding (research data only)": competitor.model_dump_json(exclude_none=True),
+        })
+        return f"{request}\n\n{details}"

@@ -2,24 +2,53 @@
 
 import pytest
 from fastapi.testclient import TestClient
+from langchain_core.messages import ToolMessage
 
 from api.app import app
 from config.settings import load_tasks_config
+from src.agents.competitor import CompetitorAgent, CompetitorFinding, CompetitorProfile
 from src.agents.technical import TechnicalAgent
 from src.agents.validator import ValidatorAgent
 from src.memory.short_term import get_checkpointer
 from src.orchestrator.graph import build_graph
 from src.orchestrator.router import route_after_review
-from src.orchestrator.state import ValidationResult
+from src.orchestrator.state import Evidence, FindingStatus, ValidationResult
 from tests.conftest import SAMPLE_IDEA
 
 RUN_CONFIG = {"configurable": {"thread_id": "test"}}
 
 
-def test_full_run_collects_every_output() -> None:
-    result = build_graph(get_checkpointer()).invoke({"idea": SAMPLE_IDEA}, RUN_CONFIG)
+def test_full_run_collects_every_output(fake_llm, monkeypatch) -> None:
+    source = "https://example.com/pricing"
+    pricing = "USD 50 per month"
+    fake_llm.answers[CompetitorFinding] = CompetitorFinding(
+        agent="competitor",
+        status=FindingStatus.DONE,
+        summary="Sourced competitor finding.",
+        competitors=[CompetitorProfile(
+            name="Example",
+            competitor_type="direct",
+            pricing=pricing,
+            sources=[source],
+        )],
+        evidence=[Evidence(source=source, snippet=pricing)],
+    )
+    monkeypatch.setattr(CompetitorAgent, "_research", lambda self, messages: [
+        *messages,
+        ToolMessage(content=f"[source: {source}]\n{pricing}", tool_call_id="competitor-search"),
+    ])
+    graph = build_graph(get_checkpointer())
+    result = graph.invoke({"idea": SAMPLE_IDEA}, RUN_CONFIG)
 
     assert set(result["findings"]) == {"technical", "financial", "competitor", "risk"}
+    competitor = result["findings"]["competitor"]
+    assert isinstance(competitor, CompetitorFinding)
+    assert competitor.status == FindingStatus.DONE
+    assert competitor.competitors[0].pricing == pricing
+    assert graph.get_state(RUN_CONFIG).values["findings"]["competitor"] == competitor
+    risk_request, reporter_request = (messages[1].content for messages in fake_llm.seen[-2:])
+    assert pricing in risk_request
+    assert pricing in reporter_request
     assert result["plan"].summary
     assert result["validation"].approved
     assert result["report"].markdown.startswith("# Feasibility report")

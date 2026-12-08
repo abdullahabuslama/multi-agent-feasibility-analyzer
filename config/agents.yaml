@@ -71,7 +71,8 @@ competitor:
   prompt_file: system_messages/competitor.md
   tools: [search_company_docs, web_search]
   llm:
-    temperature: 0.3
+    temperature: 0.1
+    max_tokens: 4096
 
 risk:
   class_path: src.agents.risk.RiskAgent

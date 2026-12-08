@@ -49,8 +49,10 @@ tasks:
       Identify direct and indirect competitors, compare features, target
       customers, pricing, and positioning, and find market gaps.
     expected_output: >
-      Competitive landscape, comparison summary, differentiation
-      opportunities, and key market observations.
+      Structured competitor profiles, pricing benchmarks, competitive threats,
+      market gaps, differentiation opportunities, recommendations, assumptions,
+      confidence, missing information, evidence, and a competitive score (0-10)
+      when justified.
 
   risk:
     description: >
