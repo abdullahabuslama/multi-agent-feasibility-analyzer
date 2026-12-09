@@ -22,7 +22,6 @@ missing information, key assumptions, evidence, and feasibility score (0–10).
 
 from dataclasses import dataclass, field
 from enum import StrEnum
-import re
 from typing import Literal
 
 from langchain_core.messages import BaseMessage, HumanMessage, SystemMessage, ToolMessage
@@ -32,9 +31,8 @@ from src.agents.analyst import AnalystAgent, FINAL_ANSWER_REQUEST
 from src.orchestrator.events import EventKind, emit
 from src.orchestrator.state import AgentFinding, Evidence, FeasibilityState, FindingStatus
 from src.utils.llm import structured_output
+from src.utils.post_processing import SOURCE_TAG_RE, append_unique, dedupe_strings, verify_evidence
 
-# [CHANGE] Matches `[source: ...]` prefixes emitted by `search_company_docs` and `web_search`.
-_SOURCE_TAG_RE = re.compile(r"^\[source:\s*([^\]]+)\]", re.MULTILINE)
 _NO_RESULTS_MARKERS = ("No matching company documents found.", "No matching web pages found.")
 _TOOL_FAILURE_PREFIXES = ("The tool failed:", "There is no tool named")
 Technical_specific_final_request = """
@@ -157,7 +155,7 @@ def _inspect_research_messages(messages: list[BaseMessage]) -> _ResearchSummary:
         if text.strip() in _NO_RESULTS_MARKERS:
             summary.empty_queries += 1
             continue
-        for match in _SOURCE_TAG_RE.finditer(text):
+        for match in SOURCE_TAG_RE.finditer(text):
             summary.observed_sources.add(match.group(1).strip())
     return summary
 
@@ -170,33 +168,33 @@ def _finalize_finding(
     research: _ResearchSummary,
 ) -> TechnicalFinding:
     """Normalize lists, verify evidence provenance, and record tool/discovery gaps."""
-    requirements = _dedupe_strings(finding.requirements)
-    data_requirements = _dedupe_strings(finding.data_requirements)
-    security_constraints = _dedupe_strings(finding.security_constraints)
-    assumptions = _dedupe_strings(finding.assumptions)
-    missing_information = _dedupe_strings(finding.missing_information)
+    requirements = dedupe_strings(finding.requirements)
+    data_requirements = dedupe_strings(finding.data_requirements)
+    security_constraints = dedupe_strings(finding.security_constraints)
+    assumptions = dedupe_strings(finding.assumptions)
+    missing_information = dedupe_strings(finding.missing_information)
     dependencies = _dedupe_dependencies(finding.dependencies)
-    evidence, unverified_sources = _verify_evidence(finding.evidence, research.observed_sources)
+    evidence, unverified_sources = verify_evidence(finding.evidence, research.observed_sources)
 
     # [CHANGE] Surface unverified citations, failed tool lookups, or missing evidence
     # explicitly in `missing_information` instead of silently trusting ungrounded claims.
     for source in unverified_sources:
-        missing_information = _append_unique(
+        missing_information = append_unique(
             missing_information,
             f"Cited source '{source}' was not returned by tool outputs and requires manual verification.",
         )
     if research.failed_tools:
-        missing_information = _append_unique(
+        missing_information = append_unique(
             missing_information,
-            f"Some technical lookups failed during research ({'; '.join(_dedupe_strings(research.failed_tools))}).",
+            f"Some technical lookups failed during research ({'; '.join(dedupe_strings(research.failed_tools))}).",
         )
     if has_tools and research.tool_calls > 0 and not research.observed_sources and not evidence:
-        missing_information = _append_unique(
+        missing_information = append_unique(
             missing_information,
             "No internal documents or external web sources matched the technical queries; verify architecture and vendor specs manually.",
         )
     elif has_tools and not evidence:
-        missing_information = _append_unique(
+        missing_information = append_unique(
             missing_information,
             "No supporting technical evidence was cited; confirm claims against company docs and vendor specs.",
         )
@@ -219,58 +217,6 @@ def _finalize_finding(
             "evidence": evidence,
         }
     )
-
-
-def _verify_evidence(
-    items: list[Evidence],
-    observed_sources: set[str],
-) -> tuple[list[Evidence], list[str]]:
-    """Deduplicate evidence and flag citations absent from tool `[source: ...]` outputs."""
-    deduped: list[Evidence] = []
-    seen: set[tuple[str, str]] = set()
-    unverified: list[str] = []
-
-    for item in items:
-        source = item.source.strip()
-        snippet = item.snippet.strip()
-        if not source or not snippet:
-            continue
-        key = (source, snippet)
-        if key in seen:
-            continue
-        seen.add(key)
-
-        # Only enforce source matching when tools actually produced `[source: ...]` tags.
-        if observed_sources and not _matches_observed_source(source, observed_sources):
-            unverified.append(source)
-            continue
-        deduped.append(Evidence(source=source, snippet=snippet))
-
-    return deduped, _dedupe_strings(unverified)
-
-
-def _matches_observed_source(source: str, observed_sources: set[str]) -> bool:
-    normalized = source.lower()
-    return any(
-        obs.lower() == normalized or obs.lower() in normalized or normalized in obs.lower()
-        for obs in observed_sources
-    )
-
-
-def _dedupe_strings(values: list[str]) -> list[str]:
-    result: list[str] = []
-    seen: set[str] = set()
-    for value in values:
-        cleaned = value.strip()
-        if not cleaned or cleaned.lower() in seen:
-            continue
-        seen.add(cleaned.lower())
-        result.append(cleaned)
-    return result
-
-
-def _append_unique(values: list[str], item: str) -> list[str]:
-    return _dedupe_strings([*values, item])
 
 
 def _dedupe_dependencies(dependencies: list[SystemDependency]) -> list[SystemDependency]:

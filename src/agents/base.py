@@ -22,10 +22,20 @@ from pydantic import BaseModel
 from config.models import AgentConfig, TaskConfig
 from config.settings import PROMPTS_DIR, load_agents_config, load_tasks_config
 from src.memory import blackboard
-from src.orchestrator.state import AgentFinding, FeasibilityState
+from src.orchestrator.state import (
+    AgentFinding,
+    FeasibilityState,
+    FinalReport,
+    FindingStatus,
+    ValidationResult,
+)
 from src.tools import resolve_tools
+from src.utils.errors import ErrorCategory, ResilienceError, classify_error
 from src.utils.guardrails import ensure_output
 from src.utils.llm import get_chat_model
+from src.utils.logger import get_logger
+
+logger = get_logger(__name__)
 
 
 class BaseAgent(ABC):
@@ -68,8 +78,46 @@ class BaseAgent(ABC):
 
     def run(self, state: FeasibilityState) -> dict[str, Any]:
         """The graph node: analyze, check, and post the result."""
-        output = ensure_output(self.analyze(state), self.name, self.output_type)
+        try:
+            output = ensure_output(self.analyze(state), self.name, self.output_type)
+        except Exception as error:
+            fallback = self._fallback_on_resilience_error(error, state)
+            if fallback is None:
+                raise
+            output = ensure_output(fallback, self.name, self.output_type)
         return blackboard.post(output, state)
+
+    def _fallback_on_resilience_error(self, error: Exception, state: FeasibilityState) -> BaseModel | None:
+        """Convert classified provider/output errors into graceful fallback outputs."""
+        info = classify_error(error)
+        if not isinstance(error, ResilienceError) and info.category == ErrorCategory.UNKNOWN:
+            return None
+        logger.error("Agent '%s' failed (%s): %s", self.name, info.category, error)
+        if issubclass(self.output_type, AgentFinding):
+            return self.output_type(
+                agent=self.name,
+                status=FindingStatus.FAILED,
+                summary=f"Analysis failed ({info.category}): {error}",
+                evidence=[],
+            )
+        if self.output_type is ValidationResult:
+            return ValidationResult(
+                approved=False,
+                summary=f"Validation failed ({info.category}): {error}",
+                issues=[f"[{self.name}] Validation failed: {error}"],
+                revision_requests=[],
+            )
+        if self.output_type is FinalReport:
+            findings = blackboard.read_findings(state)
+            lines = "\n".join(f"- **{name}** ({f.status}): {f.summary}" for name, f in findings.items())
+            return FinalReport(
+                markdown=(
+                    "# Feasibility report\n\n"
+                    f"_Partial report: report generation failed ({error})._\n\n"
+                    f"## Analyst summaries\n{lines or 'No findings available.'}\n"
+                )
+            )
+        return None
 
 
 def build_agent(name: str) -> BaseAgent:

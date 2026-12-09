@@ -23,7 +23,7 @@ from api.app import app
 from api.dependencies import get_run_store
 from src.agents import base as agents_base
 from src.memory import long_term
-from src.orchestrator.state import AgentBrief, AgentFinding, BusinessIdea, FinalReport, FindingStatus, TaskPlan
+from src.orchestrator.state import AgentBrief, AgentFinding, BusinessIdea, Evidence, FinalReport, FindingStatus, TaskPlan, ValidationResult
 from src.runs.store import RunStore
 
 SAMPLE_IDEA = BusinessIdea(
@@ -41,10 +41,18 @@ FAKE_PLAN = TaskPlan(
 )
 
 # Signed with a wrong name and status on purpose: the agent must overwrite both.
-FAKE_FINDING = AgentFinding(agent="written-by-llm", status=FindingStatus.PENDING, summary="Canned finding.")
+FAKE_FINDING = AgentFinding(
+    agent="written-by-llm",
+    status=FindingStatus.PENDING,
+    summary="Canned finding.",
+    evidence=[Evidence(source="canned.md", snippet="Canned evidence.")],
+)
 
 # [CHANGE] Default FinalReport answer for FakeChatModel now that ReporterAgent calls the LLM.
 FAKE_REPORT = FinalReport(markdown="# Feasibility report\n\nCanned feasibility report.")
+
+# [CHANGE] Default ValidationResult answer for FakeChatModel now that ValidatorAgent calls the LLM.
+FAKE_VALIDATION = ValidationResult(approved=True, summary="Canned validation.")
 
 
 class FakeChatModel:
@@ -82,7 +90,14 @@ class FakeChatModel:
 
 @pytest.fixture(autouse=True)
 def fake_llm(monkeypatch: pytest.MonkeyPatch) -> FakeChatModel:
-    model = FakeChatModel({TaskPlan: FAKE_PLAN, AgentFinding: FAKE_FINDING, FinalReport: FAKE_REPORT})
+    model = FakeChatModel(
+        {
+            TaskPlan: FAKE_PLAN,
+            AgentFinding: FAKE_FINDING,
+            ValidationResult: FAKE_VALIDATION,
+            FinalReport: FAKE_REPORT,
+        }
+    )
     monkeypatch.setattr(agents_base, "get_chat_model", lambda _params=None: model)
     return model
 
