@@ -87,6 +87,8 @@ risk:
   tools: [search_company_docs, web_search]
   llm:
     temperature: 0.1
+    # [CHANGE] Give RiskAgent enough output budget for the structured risk_register.
+    max_tokens: 2500
 
 validator:
   class_path: src.agents.validator.ValidatorAgent
@@ -101,6 +103,8 @@ validator:
   tools: []
   llm:
     temperature: 0.0
+    # [CHANGE] Keep validator output bounded while allowing detailed issue lists.
+    max_tokens: 1500
 
 reporter:
   class_path: src.agents.reporter.ReporterAgent
@@ -117,4 +121,4 @@ reporter:
     temperature: 0.3
     # [CHANGE] Give ReporterAgent enough output budget to finish the Markdown report
     # without mid-JSON truncation while avoiding excessive token reservation.
-    max_tokens: 2500
+    max_tokens: 4096

@@ -25,9 +25,8 @@ from src.memory import blackboard
 from src.orchestrator.events import EventKind, emit
 from src.orchestrator.state import AgentFinding, FeasibilityState, FinalReport
 from src.utils.llm import structured_output
+from src.utils.post_processing import ANALYST_ORDER, serialize_finding
 
-# [CHANGE] Canonical order of the four feasibility analysts included in the final report.
-_ANALYST_ORDER = ("technical", "financial", "competitor", "risk")
 _REPORT_HEADING = "# Feasibility report"
 
 
@@ -54,15 +53,18 @@ class ReporterAgent(BaseAgent):
     def _request(self, state: FeasibilityState, findings: dict[str, AgentFinding]) -> str:
         """Build a compact, token-efficient request from the idea, analysts, and validation."""
         sections = idea_sections(state["idea"])
+        brief = blackboard.read_brief(state, self.name)
+        if brief:
+            sections["Your brief from the supervisor"] = brief
 
-        missing = [name for name in _ANALYST_ORDER if name not in findings]
+        missing = [name for name in ANALYST_ORDER if name not in findings]
         if missing:
             sections["Missing analysts"] = ", ".join(missing)
 
         # [CHANGE] Serialize each analyst finding compactly (skipping None and empty lists/strings)
         # while preserving subclass fields (e.g., TechnicalFinding fields).
         sections["Analyst findings"] = "\n\n".join(
-            f"### {name}\n{_serialize_finding(finding)}" for name, finding in findings.items()
+            f"### {name}\n{serialize_finding(finding)}" for name, finding in findings.items()
         )
 
         validation = blackboard.read_validation(state)
@@ -87,21 +89,10 @@ class ReporterAgent(BaseAgent):
 def _ordered_analyst_findings(findings: dict[str, AgentFinding]) -> dict[str, AgentFinding]:
     """Return findings for the four feasibility analysts in a deterministic order."""
     ordered: dict[str, AgentFinding] = {}
-    for name in _ANALYST_ORDER:
+    for name in ANALYST_ORDER:
         if name in findings:
             ordered[name] = findings[name]
     return ordered
-
-
-def _serialize_finding(finding: AgentFinding) -> str:
-    """Dump a finding to compact JSON, omitting None and empty collections to save tokens."""
-    raw = finding.model_dump(exclude_none=True)
-    compact = {
-        key: value
-        for key, value in raw.items()
-        if value not in ([], {}, "")
-    }
-    return json.dumps(compact, ensure_ascii=False)
 
 
 def _finalize_report(report: FinalReport) -> FinalReport:
