@@ -9,7 +9,6 @@ workflow:
   # Agents run stage by stage. Agents in the same stage run in parallel.
   stages:
     - [technical, financial, competitor]
-    - [financial_agent_cl1]
     - [risk]
     - [validator]
     - [reporter]
@@ -21,11 +20,21 @@ workflow:
     agent: validator
     max_revisions: 2
 
+# How the overall feasibility score (0-10) in the report is built from the
+# analysts' scores (proposal section 8). The weights do not need to add up
+# to 1: only agents that returned a score count, and their weights are
+# scaled to add up to 1. The proposal's 20% "operational" share has no agent
+# of its own yet, so it is left out.
+scoring:
+  weights:
+    technical: 0.30
+    financial: 0.25
+    risk: 0.15
+    competitor: 0.10
+
 # What each agent is asked to do. The supervisor reads these when it writes
 # the briefs, and each agent can read its own entry.
 tasks:
-  # [CHANGE] Sharpened `technical` task description and expected_output to align with
-  # `TechnicalFinding` fields and keep security constraints scoped to engineering build rules.
   technical:
     description: >
       Assess if the company can build and run the idea using its current stack,
@@ -38,12 +47,12 @@ tasks:
 
   financial:
     description: >
-      Estimate the initial and recurring costs, the expected savings or
-      revenue, ROI, payback period, and total cost of ownership. Show which
-      assumptions move the result most.
+      Estimate the one-time and monthly costs and the expected monthly
+      savings or revenue, in EGP. Use the calculator for ROI, payback period,
+      and total cost of ownership. Show which assumptions move the result most.
     expected_output: >
-      Assumptions, cost breakdown, benefit estimate, ROI, payback period,
-      and confidence notes.
+      Cost breakdown, monthly benefit, ROI, payback period, total cost of
+      ownership, assumptions, evidence, and a financial feasibility score (0-10).
 
   competitor:
     description: >
@@ -71,15 +80,6 @@ tasks:
     expected_output: >
       Approval decision, list of issues, and the agents that must revise
       their work.
-
-  financial_agent_cl1:
-    description: >-
-      Estimate initial cost, recurring monthly cost, expected monthly
-      savings or revenue, ROI, and payback period. Show which assumptions
-      move the result most.
-    expected_output: >-
-      Initial cost, recurring cost, expected savings, ROI, payback period,
-      assumptions, evidence, and a financial feasibility score (0-10).
 
   reporter:
     description: >
