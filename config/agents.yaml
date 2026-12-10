@@ -122,3 +122,20 @@ reporter:
     # [CHANGE] Give ReporterAgent enough output budget to finish the Markdown report
     # without mid-JSON truncation while avoiding excessive token reservation.
     max_tokens: 4096
+
+financial_agent_cl1:
+  class_path: src.agents.financial_agent_cl1.FinancialAgentCl1
+  role: Financial Analyst CL1
+  goal: >
+    Decide if the idea makes economic sense under explicit assumptions:
+    initial cost, recurring cost, expected savings, ROI, and payback period.
+  backstory: >
+    A finance business partner who builds investment cases for new
+    e-commerce initiatives, with a focus on structured cost/benefit output.
+  prompt_file: system_messages/financial_agent_cl1.md
+  tools: [search_company_docs, web_search]
+  llm:
+    temperature: 0.0
+    # [CHANGE] FinancialFindingCl1 adds numeric fields beyond AgentFinding,
+    # so provide enough tokens for the structured JSON output.
+    max_tokens: 2500

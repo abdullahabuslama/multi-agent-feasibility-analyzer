@@ -19,7 +19,7 @@ from src.runs.service import RunService
 from src.runs.store import SERVER_STOPPED_ERROR, RunStatus, RunStore
 from tests.conftest import SAMPLE_IDEA
 
-ANALYSTS = {"technical", "financial", "competitor", "risk"}
+ANALYSTS = {"technical", "financial", "competitor", "risk", "financial_agent_cl1"}
 
 
 def run_service(store: RunStore) -> RunService:

@@ -111,17 +111,22 @@ from pydantic import BaseModel, Field
 from src.agents.analyst import AnalystAgent
 from src.orchestrator.state import AgentFinding
 
-
-class CostItem(BaseModel):
-    item: str
-    one_time_egp: float = 0
-    monthly_egp: float = 0
+from docs.financial_finding_design import CostItem  # optional import for reference
 
 
 class FinancialFinding(AgentFinding):
-    costs: list[CostItem] = Field(default_factory=list)
-    monthly_benefit_egp: float | None = None
-    payback_months: float | None = None
+    """Extended finding for financial agent (see docs/financial-finding-design.md)."""
+    costs: list[CostItem] = Field(default_factory=list,
+        description="List of cost items with one-time and recurring EGP components")
+    monthly_benefit_egp: float | None = Field(
+        default=None, ge=0,
+        description="Expected monthly benefit/savings in EGP")
+    payback_months: float | None = Field(
+        default=None, ge=0,
+        description="Payback period in months (computed deterministically)")
+    roi_percentage: float | None = Field(
+        default=None, ge=0,
+        description="Return on investment as a percentage (computed deterministically)")
 
 
 class FinancialAgent(AnalystAgent):
