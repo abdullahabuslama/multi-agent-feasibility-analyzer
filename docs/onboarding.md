@@ -14,7 +14,7 @@ You give the system an idea—for example:
 
 The agents split the work:
 - **Technical**: Can we build it with our systems, data, and APIs?
-- **Financial**: Cost, savings, ROI, payback period
+- **Financial**: Cost, savings, ROI, payback period, total cost of ownership
 - **Competitor**: Who already offers this, at what price, how can we stand out
 - **Risk**: Risks scored by probability × impact, with mitigations
 - **Validator**: Checks evidence, contradictions, calculations, assumptions
@@ -45,7 +45,7 @@ This system automates a multi-disciplinary feasibility review using AI agents, p
 |-------|--------|---------|
 | Language | Python | 3.11+ |
 | Agents & workflow | LangChain + LangGraph | langchain>=1.4, langgraph>=1.2 |
-| LLM | Groq (default `openai/gpt-oss-120b`) | langchain-groq |
+| LLM | Groq (default `openai/gpt-oss-120b`); OpenRouter for the Technical, Risk, Validator and Reporter agents (`nvidia/nemotron-3.5-super-vl:free`) | langchain-groq, langchain-openrouter |
 | Vector store | Qdrant (local mode) | qdrant-client>=1.20 |
 | Embeddings | Sentence Transformers `all-MiniLM-L6-v2` | langchain-huggingface |
 | Document parsing | Markdown/text, PDF (PyMuPDF), Word (python-docx) | pymupdf, python-docx |
@@ -55,6 +55,7 @@ This system automates a multi-disciplinary feasibility review using AI agents, p
 | Run history | SQLite file | Python built-in sqlite3 |
 | Dashboard | React + TypeScript + Vite, React Flow, Tailwind | npm |
 | Tests | pytest | pytest>=9.1 |
+| Deploy | Docker image on Hugging Face Spaces | `Dockerfile`, `.github/workflows/deploy-space.yml` |
 
 ---
 
@@ -64,6 +65,9 @@ This system automates a multi-disciplinary feasibility review using AI agents, p
 multi-agent-feasibility-analyzer/
 ├── .env.example                  # Template for local settings and API keys
 ├── pyproject.toml                # Dependencies and tool settings
+├── Dockerfile                    # One image: API + built dashboard, port 7860
+├── .github/workflows/
+│   └── deploy-space.yml          # Pushes main to the Hugging Face Space
 ├── README.md                     # Project overview and getting started
 ├── config/
 │   ├── agents.yaml               # Per-agent declaration (role, goal, prompt, tools, LLM overrides)
@@ -74,7 +78,8 @@ multi-agent-feasibility-analyzer/
 │   └── knowledge_base/           # NileCart company documents (Markdown)
 ├── docs/
 │   ├── architecture.md           # Detailed architecture
-│   └── onboarding.md             # This document
+│   ├── onboarding.md             # This document
+│   └── Business_Feasibility_Impact_Analysis_Proposal_v2.pdf  # The project proposal
 ├── frontend/                     # React + TypeScript + Vite dashboard
 │   └── src/
 │       ├── api/                  # API client + generated schema types
@@ -88,7 +93,7 @@ multi-agent-feasibility-analyzer/
 │   │   ├── request.py            # LLM request message builder
 │   │   ├── supervisor.py         # Supervisor agent (TaskPlan)
 │   │   ├── technical.py          # Technical agent (TechnicalFinding)
-│   │   ├── financial.py          # Financial agent (AgentFinding)
+│   │   ├── financial.py          # Financial agent (FinancialFinding)
 │   │   ├── competitor.py         # Competitor agent (CompetitorFinding)
 │   │   ├── risk.py               # Risk agent (RiskFinding)
 │   │   ├── validator.py          # Validator agent (ValidationResult)
@@ -97,12 +102,14 @@ multi-agent-feasibility-analyzer/
 │   │   ├── base.py               # Tool registry + @register_tool
 │   │   ├── db_tool.py            # search_company_docs (RAG over Qdrant)
 │   │   ├── web_search.py         # web_search (Exa public search)
+│   │   ├── financial_calculator.py  # calculate_financials (payback, ROI, TCO)
 │   │   └── code_runner.py        # Placeholder (not implemented)
 │   ├── orchestrator/
 │   │   ├── state.py              # FeasibilityState TypedDict + data models
 │   │   ├── graph.py              # Builds LangGraph StateGraph from tasks.yaml
 │   │   ├── router.py             # Revise-or-continue after validator
-│   │   └── events.py             # Live run events (EventKind, emit)
+│   │   ├── events.py             # Live run events (EventKind, emit)
+│   │   └── scoring.py            # Weighted overall score (0-10)
 │   ├── runs/
 │   │   ├── service.py            # Runs the graph (background + synchronous)
 │   │   └── store.py              # SQLite persistence for runs and events
@@ -116,6 +123,7 @@ multi-agent-feasibility-analyzer/
 │   │   └── system_messages/      # One system prompt per agent
 │   └── utils/
 │       ├── llm.py                # Chat model creation + structured output with retries
+│       ├── key_pool.py           # Which API key each agent tries first, and next
 │       ├── guardrails.py         # Output type validation
 │       ├── errors.py             # Error classification, retry, backoff
 │       ├── logger.py             # Logging + node timing decorator
@@ -130,11 +138,14 @@ multi-agent-feasibility-analyzer/
 │   ├── dependencies.py           # FastAPI dependency injection
 │   └── static.py                 # Serves frontend SPA
 ├── tests/
-│   ├── conftest.py               # fake_llm, memory_store, run_store fixtures
+│   ├── conftest.py               # fake_llm, memory_store, run_store, fake_api_keys fixtures
 │   ├── test_workflow.py          # Full graph + API integration tests
 │   ├── test_config.py            # YAML config validation tests
 │   ├── test_resilience.py        # Error classification / retry tests
 │   ├── test_runs.py              # Run store and event persistence tests
+│   ├── test_key_pool.py          # Reading NAME, NAME_2, ... keys; key slots
+│   ├── test_llm.py               # Key failover chain; errors by HTTP status
+│   ├── test_scoring.py           # Weighted overall score
 │   ├── test_agents/              # Per-agent unit tests
 │   └── test_tools/               # Per-tool unit tests
 ```
@@ -155,8 +166,6 @@ multi-agent-feasibility-analyzer/
 git clone https://github.com/abdullahabuslama/multi-agent-feasibility-analyzer.git
 cd multi-agent-feasibility-analyzer
 ```
-
-> The repository is currently on branch `feature/financial-agent`.
 
 ---
 
@@ -194,16 +203,21 @@ Edit `.env` and set the following required variables:
 
 | Variable | Required | Description |
 |----------|----------|-------------|
-| `GROQ_API_KEY` | Yes | Get a free key at https://console.groq.com/keys |
-| `EXA_API_KEY` | Yes (for web search) | Get a free key at https://dashboard.exa.ai |
+| `GROQ_API_KEY` | Yes | Key 1 for Groq. Get a free key at https://console.groq.com/keys |
+| `OPENROUTER_API_KEY` | Yes (for the Technical, Risk, Validator and Reporter agents) | Key 1 for OpenRouter. Get a free key at https://openrouter.ai/keys |
+| `EXA_API_KEY` | Yes (for web search) | Key 1 for Exa. Get a free key at https://dashboard.exa.ai |
+| `GROQ_API_KEY_2`, `GROQ_API_KEY_3`, ... | No | Extra Groq keys. The same `_2`, `_3` names work for `OPENROUTER_API_KEY` and `EXA_API_KEY`. |
 | `LLM_PROVIDER` | No | Default: `groq` |
 | `LLM_MODEL` | No | Default: `openai/gpt-oss-120b` |
 | `QDRANT_URL` | No | Empty = local mode |
 | `QDRANT_PATH` | No | Default: `.qdrant` |
 | `RUNS_DB_PATH` | No | Default: `.runs/runs.sqlite` |
+| `MAX_CONCURRENT_RUNS` | No | Default: `1`. More runs at once get HTTP 429. |
 | `LOG_LEVEL` | No | Default: `INFO` |
 
 > `.env` is git-ignored. Never commit your real API keys.
+
+**One key per provider is enough.** Extra keys spread the rate limits. Each agent starts with the key of its `key_slot` in `config/agents.yaml` and moves to the next key when one is rate limited or refused. The scan stops at the first missing number: with `_2` and `_4` set but no `_3`, the `_4` key is not used.
 
 ### 4. Load the Company Knowledge Base
 
@@ -270,7 +284,7 @@ curl -X POST http://127.0.0.1:8000/analyses \
 pytest
 ```
 
-Tests use a fake LLM, in-memory Qdrant, and temporary SQLite files—no API key or internet required.
+Tests use a fake LLM, in-memory Qdrant, temporary SQLite files, and one fake key per provider—no API key or internet required. There are 134 tests. See [testing.md](testing.md).
 
 ### Frontend Tests
 
@@ -350,7 +364,7 @@ reporter → END
 1. **Create the agent class** in `src/agents/<name>.py`:
    - Extend `BaseAgent` or `AnalystAgent`
    - Set `output_type` to your Pydantic model
-   - Implement `analyze(state)` returning your output model
+   - Implement `analyze(state)` returning your output model, or (for an `AnalystAgent`) override `_finalize(finding, messages)` to check or complete the LLM's finding
 
 2. **Create the system prompt** in `src/prompts/system_messages/<name>.md`
 
@@ -365,6 +379,7 @@ reporter → END
        Persona description.
      prompt_file: system_messages/my_agent.md
      tools: [search_company_docs, web_search]
+     key_slot: 0   # which API key it tries first; parallel agents need different slots
      llm:
        temperature: 0.0
    ```
@@ -412,11 +427,8 @@ If you need to modify `base.py`, `graph.py`, `state.py`, or `blackboard.py`, agr
 
 | Branch | Purpose |
 |--------|---------|
-| `main` | Production-ready code |
-| `feature/financial-agent` | Current active development branch |
-| `feature/my-agent` | Agent-specific feature branch |
-| `remotes/origin/feat/project-base` | Base project setup |
-| `remotes/origin/feat/technical-updates` | Technical updates |
+| `main` | Production-ready code. A push to `main` deploys to the Hugging Face Space. |
+| `feature/<name>` or `feat/<name>` | One branch per feature or agent |
 
 ### Creating a Feature Branch
 
@@ -447,11 +459,14 @@ Open a pull request on GitHub for review before merging into `main`.
 
 | Problem | Cause | Solution |
 |---------|-------|----------|
-| `429 rate limit` from Groq | Free tier allows 8,000 tokens/minute; three analysts run in parallel | Use a paid Groq tier or switch provider in `.env` |
+| `429 rate limit` from Groq | Free tier allows 8,000 tokens/minute per key; three analysts run in parallel | Add more keys (`GROQ_API_KEY_2`, `_3`), use a paid Groq tier, or switch provider in `.env` |
+| `413` / request too large | One request is bigger than the per-minute limit | Not retried. Use a model or tier with a higher limit. |
+| HTTP 429 from `POST /api/runs` | `MAX_CONCURRENT_RUNS` runs are already going | Wait for the run to finish, or raise `MAX_CONCURRENT_RUNS` |
 | `The company knowledge base is empty` | Qdrant collection not built | Run `python -m src.memory.ingest --rebuild` |
 | `Qdrant folder is locked` | Local mode allows only one process | Stop the API before running ingest again |
 | `EXA_API_KEY is not set` | Web search tool missing API key | Add `EXA_API_KEY` to `.env` |
 | `GROQ_API_KEY is not set` | LLM provider missing API key | Add `GROQ_API_KEY` to `.env` |
+| `OPENROUTER_API_KEY is not set` | The Technical, Risk, Validator and Reporter agents use OpenRouter | Add `OPENROUTER_API_KEY` to `.env` |
 | `Unknown tools [...]` | Tool name in `agents.yaml` not registered | Import the tool module in `src/tools/__init__.py` |
 | `Agent appears in more than one workflow stage` | Duplicate agent name in `tasks.yaml` stages | Remove the duplicate; each agent belongs to one stage only |
 | `The review agent must be alone in its stage` | Validator shares a stage with others | Move validator to its own stage in `tasks.yaml` |
@@ -471,4 +486,3 @@ Open a pull request on GitHub for review before merging into `main`.
 
 *Last updated: December 2026*
 *Repository: multi-agent-feasibility-analyzer*
-*Branch: feature/financial-agent*

@@ -16,7 +16,7 @@ station.
 | The shared state that moves between agents | LangGraph state | `src/orchestrator/state.py` |
 | Deciding where to go after the validator | LangGraph conditional edge | `src/orchestrator/router.py` |
 | Saving each run's state while the app runs | LangGraph checkpointer | `src/memory/short_term.py` |
-| Creating the chat model (Groq) | LangChain `init_chat_model` | `src/utils/llm.py` |
+| Creating the chat model (Groq, OpenRouter), one per API key | LangChain `init_chat_model` | `src/utils/llm.py` |
 | Messages, tool calls, structured output | LangChain core | `src/agents/analyst.py` |
 | Tools the LLM can call | LangChain `@tool` | `src/tools/base.py` |
 | Company documents search (RAG) | LangChain + Qdrant | `src/memory/long_term.py` |
@@ -49,6 +49,11 @@ Every `run(state)` does the same three things (`BaseAgent.run` in
 3. Posts your result on the blackboard (`src/memory/blackboard.py`). The
    blackboard is the only code that writes the shared state.
 
+Before step 1 it sets your agent's `key_slot`, so your LLM and your web
+searches start with your own API key. If `analyze` fails with a known
+error (rate limit, bad key, bad request), `run` posts a `FAILED` finding
+instead, and the rest of the run goes on.
+
 **You write `analyze`. Everything around it already exists.**
 
 **Your agent shows up in the dashboard by itself.** Its card, status, and
@@ -72,7 +77,7 @@ It does nothing in unit tests.
 
 1. Reads the idea, the supervisor's brief for you, your task, the other
    agents' findings, and the reviewer's feedback if your work was sent back.
-2. Calls your tools (company documents, web search), at most 5 times.
+2. Calls your tools (company documents, web search), at most 5 rounds.
 3. Returns an `AgentFinding`: summary, score (0 to 10), assumptions, and
    evidence (source + snippet).
 
@@ -95,7 +100,8 @@ when it writes your brief.
 ### Step 3. Choose your tools
 
 Edit the `tools:` list of your agent in `config/agents.yaml`. Today there
-are `search_company_docs` (company documents) and `web_search` (Exa).
+are `search_company_docs` (company documents), `web_search` (Exa), and
+`calculate_financials` (payback, ROI, and TCO; used by the Financial agent).
 
 ### Step 4. Add your own output fields
 
@@ -105,99 +111,100 @@ asked for your fields too. The blackboard, the API, and the validator
 handle the subclass without any change.
 
 ```python
-# src/agents/financial.py
+# src/agents/financial.py (shortened)
 from pydantic import BaseModel, Field
 
 from src.agents.analyst import AnalystAgent
 from src.orchestrator.state import AgentFinding
 
-from docs.financial_finding_design import CostItem  # optional import for reference
+
+class CostItem(BaseModel):
+    item: str = Field(description="Name/description of the cost item")
+    one_time_egp: float = Field(default=0, ge=0, description="One-time cost in Egyptian pounds")
+    monthly_egp: float = Field(default=0, ge=0, description="Recurring monthly cost in Egyptian pounds")
 
 
 class FinancialFinding(AgentFinding):
-    """Extended finding for financial agent (see docs/financial-finding-design.md)."""
     costs: list[CostItem] = Field(default_factory=list,
-        description="List of cost items with one-time and recurring EGP components")
+        description="List of cost items (one-time and recurring) in EGP")
     monthly_benefit_egp: float | None = Field(
         default=None, ge=0,
-        description="Expected monthly benefit/savings in EGP")
-    payback_months: float | None = Field(
-        default=None, ge=0,
-        description="Payback period in months (computed deterministically)")
-    roi_percentage: float | None = Field(
-        default=None, ge=0,
-        description="Return on investment as a percentage (computed deterministically)")
+        description="Expected monthly benefit/savings in Egyptian pounds")
+    horizon_months: int = Field(default=36, gt=0,
+        description="Period in months for the total cost of ownership")
+    # Filled by code. Whatever the LLM writes here is replaced.
+    payback_months: float | None = None
+    roi_percentage: float | None = None   # may be negative
+    tco_egp: float | None = None
 
 
 class FinancialAgent(AnalystAgent):
     output_type = FinancialFinding
 ```
 
+To show some of your fields in the report's "## Key numbers" section,
+override `key_figures()` on your finding. It returns label-to-value text.
+The reporter picks it up without any change.
+
 Write a `description=` on each `Field` when its meaning is not obvious. The
 LLM reads it.
 
-### Step 5. Only if you must: change how the agent works
+### Step 5. Check or complete the finding with code: `_finalize`
 
-Override `analyze` only when the shared loop is not enough. A common case:
-**the Financial agent must not let the LLM do arithmetic.** Let the loop get
-the numbers, then compute in Python:
+After the LLM answers, the loop calls `self._finalize(finding, messages)`.
+`messages` holds the whole research: every tool call and its result.
+**Override `_finalize`, not `analyze`, to change the LLM's finding with
+code.** Call `super()._finalize` first: it signs the finding with your
+agent name and sets it to `DONE`.
+
+A common case: **the Financial agent must not let the LLM do arithmetic.**
+It recomputes the numbers in Python:
 
 ```python
 class FinancialAgent(AnalystAgent):
     output_type = FinancialFinding
 
-    def analyze(self, state: FeasibilityState) -> FinancialFinding:
-        finding = super().analyze(state)
-        return finding.model_copy(update={"payback_months": payback_months(finding)})
-
-
-def payback_months(finding: FinancialFinding) -> float | None:
-    one_time = sum(cost.one_time_egp for cost in finding.costs)
-    monthly_cost = sum(cost.monthly_egp for cost in finding.costs)
-    net_monthly = (finding.monthly_benefit_egp or 0) - monthly_cost
-    return round(one_time / net_monthly, 1) if net_monthly > 0 else None
+    def _finalize(self, finding: FinancialFinding, messages: list[BaseMessage]) -> FinancialFinding:
+        finding = super()._finalize(finding, messages)
+        evidence, _ = verify_evidence(finding.evidence, extract_observed_sources(messages))
+        return with_computed_metrics(finding).model_copy(update={"evidence": evidence})
 ```
+
+`with_computed_metrics` calls `compute_financials` in
+`src/tools/financial_calculator.py`. The `calculate_financials` tool uses
+the same function, so the numbers cannot disagree. The Risk agent uses the
+same hook to compute each risk's severity from likelihood and impact.
+
+Override `analyze` only when the shared loop itself is not enough.
 
 ## If you own the Validator
 
 Your agent returns a `ValidationResult`: `approved`, `summary`, `issues`,
 and `revision_requests`. **The names in `revision_requests` decide which
 agents run again.** Use the exact agent names (`technical`, `risk`, ...).
-The router sends the work back at most `max_revisions` times
-(`config/tasks.yaml`). Each named agent sees your `issues` in its next
-request.
+The router re-runs the earliest stage that has a named agent, at most
+`max_revisions` times (`config/tasks.yaml`). Each named agent sees your
+`issues` in its next request.
 
-A starting point for `src/agents/validator.py`:
+`src/agents/validator.py` is built. It asks the LLM for a
+`ValidationResult`, then `_finalize_validation` adds checks by code:
 
-```python
-from langchain_core.messages import HumanMessage, SystemMessage
-
-from src.agents.base import BaseAgent
-from src.agents.request import format_request, idea_sections
-from src.memory import blackboard
-from src.orchestrator.state import FeasibilityState, ValidationResult
-from src.utils.llm import structured_output
-
-
-class ValidatorAgent(BaseAgent):
-    output_type = ValidationResult
-
-    def analyze(self, state: FeasibilityState) -> ValidationResult:
-        sections = idea_sections(state["idea"])
-        sections["Findings to check"] = "\n\n".join(
-            finding.model_dump_json(indent=2) for finding in blackboard.read_findings(state).values()
-        )
-        return structured_output(self.llm, ValidationResult).invoke(
-            [SystemMessage(self.system_prompt), HumanMessage(format_request(sections))]
-        )
-```
+- Only real analyst names stay in `revision_requests`.
+- A missing finding, a finding that is not `DONE`, or a finding without
+  evidence always sends that agent back.
+- `approved` is true only when nothing is left to fix.
 
 ## If you own the Reporter
 
-Your agent returns a `FinalReport` with one field, `markdown`. Read what
-you need from the blackboard: `blackboard.read_findings(state)` and
-`blackboard.read_validation(state)`. Use the same pattern as the validator
-example above, with `FinalReport` as the output model.
+`src/agents/reporter.py` is built. It returns a `FinalReport` with
+`markdown`, `overall_score`, and `component_scores`.
+
+- The LLM writes only the Markdown (a `ReportDraft`).
+- **The numbers are added by code.** `score_findings` in
+  `src/orchestrator/scoring.py` computes the weighted overall score
+  (weights in `scoring.weights` in `config/tasks.yaml`).
+- `_finalize_report` puts a "## Key numbers" section under the title:
+  the scores, then each `DONE` finding's `key_figures()`.
 
 ## Adding a tool
 
@@ -256,7 +263,7 @@ def test_payback_is_computed_in_python(fake_llm) -> None:
 - Run everything with `pytest`.
 
 To try your agent for real (needs `GROQ_API_KEY` and `EXA_API_KEY` in
-`.env`):
+`.env`; the Technical, Risk, Validator and Reporter agents also need `OPENROUTER_API_KEY`):
 
 ```bash
 python -c "
@@ -278,7 +285,9 @@ print(build_agent('competitor').analyze({'idea': idea}).model_dump_json(indent=2
   `with_structured_output` directly. It holds a provider setting that
   stops the model answering in plain text.
 - **Keep what you send to the LLM small.** Groq's free tier allows 8,000
-  tokens per minute for all agents together. Long prompts or large tool
-  results make runs slow, or make them fail.
+  tokens per minute per key. With one key, all agents share it. Long
+  prompts or large tool results make runs slow, or make them fail. Extra
+  keys (`GROQ_API_KEY_2`, ...) spread the load; see `key_slot` in
+  `config/agents.yaml`.
 - **Cite sources.** Put each URL or file name in `evidence`. The validator
   checks claims against it.

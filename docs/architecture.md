@@ -15,7 +15,7 @@ flowchart TD
     subgraph Ext["External Systems"]
         User[("User<br/>Business Idea")]
         Groq[("Groq LLM<br/>openai/gpt-oss-120b")]
-        OpenRouter[("OpenRouter<br/>Alternative Provider")]
+        OpenRouter[("OpenRouter<br/>Technical, Risk, Validator, Reporter")]
         Exa[("Exa API<br/>Public Web Search")]
         Qdrant[("Qdrant<br/>Vector Store")]
         SQLite[("SQLite<br/>.runs/runs.sqlite")]
@@ -62,13 +62,14 @@ flowchart TD
 |-----------|------|----------------|
 | **Application Entry** | `api/app.py` | FastAPI app, router registration, SPA mounting |
 | **Analysis Endpoint** | `api/routes/analyses.py` | `POST /analyses` — synchronous run-and-wait |
-| **Runs Endpoint** | `api/routes/runs.py` | `POST /api/runs` — background runs with SSE streaming |
+| **Runs Endpoint** | `api/routes/runs.py` | `POST /api/runs` — background runs with SSE streaming. Answers 429 when `MAX_CONCURRENT_RUNS` runs are already going. |
 | **Workflow Endpoint** | `api/routes/workflow.py` | `GET /api/workflow` — config-driven workflow introspection |
 | **Graph Builder** | `src/orchestrator/graph.py` | Builds LangGraph `StateGraph` from `config/tasks.yaml` |
 | **State Model** | `src/orchestrator/state.py` | `FeasibilityState` TypedDict + all data models |
 | **Router** | `src/orchestrator/router.py` | Revise-or-continue logic after validator |
+| **Scoring** | `src/orchestrator/scoring.py` | `score_findings()`: weighted overall score (0-10) from `scoring.weights` in `config/tasks.yaml` |
 | **Events** | `src/orchestrator/events.py` | `EventKind`, `emit()`, `publish_node_events()` for SSE |
-| **Run Service** | `src/runs/service.py` | Executes graph in background or synchronous mode |
+| **Run Service** | `src/runs/service.py` | Executes graph in background or synchronous mode. Raises `RunLimitReachedError` when the run limit is reached. |
 | **Run Store** | `src/runs/store.py` | SQLite persistence for runs and events |
 | **Blackboard** | `src/memory/blackboard.py` | Single writer of agent outputs into shared state |
 | **Long-Term Memory** | `src/memory/long_term.py` | Qdrant vector store (RAG layer) |
@@ -77,8 +78,11 @@ flowchart TD
 | **Base Agent** | `src/agents/base.py` | `BaseAgent` abstract contract + `build_agent()` factory |
 | **Analyst Agent** | `src/agents/analyst.py` | Shared tool-research loop for 4 analysts |
 | **Agent Tools** | `src/tools/base.py` | `@register_tool` decorator + `TOOL_REGISTRY` |
-| **LLM Utils** | `src/utils/llm.py` | Chat model creation + structured output with retries |
-| **Config Settings** | `config/settings.py` | `.env` loader + YAML config loaders |
+| **Financial Calculator** | `src/tools/financial_calculator.py` | `compute_financials()` (payback, ROI, TCO) and the `calculate_financials` tool |
+| **LLM Utils** | `src/utils/llm.py` | Chat model creation (one model per API key, in a `KeyFailoverChain`) + structured output with retries |
+| **Key Pool** | `src/utils/key_pool.py` | Which API key an agent tries first (`key_slot`) and which keys it tries next |
+| **Errors** | `src/utils/errors.py` | Sorts errors by HTTP status, then by text, into categories with a retry policy |
+| **Config Settings** | `config/settings.py` | `.env` loader + YAML config loaders. `PROVIDER_KEY_ENV` and `api_keys()` list each provider's keys. |
 | **Config Models** | `config/models.py` | Typed Pydantic shapes for YAML config |
 
 ---
@@ -103,11 +107,12 @@ multi-agent-feasibility-analyzer/
 │       └── pages/           # Home and run view pages
 ├── src/                     # Core Python package
 │   ├── agents/              # Agent implementations (BaseAgent, AnalystAgent, 7 concrete agents)
-│   ├── tools/               # Tool registry + search_company_docs, web_search, code_runner
-│   ├── orchestrator/        # State, graph, router, events (LangGraph wiring)
+│   ├── tools/               # Tool registry + search_company_docs, web_search, calculate_financials
+│   │                        #   (code_runner.py is an empty placeholder)
+│   ├── orchestrator/        # State, graph, router, events, scoring (LangGraph wiring)
 │   ├── runs/                # RunService + RunStore (execution + persistence)
 │   ├── memory/              # Blackboard + Qdrant RAG + checkpointer + ingest
-│   ├── utils/               # LLM client, guardrails, errors, logger, post-processing
+│   ├── utils/               # LLM client, key pool, guardrails, errors, logger, post-processing
 │   └── prompts/             # System prompt files per agent
 ├── api/                     # FastAPI application layer
 │   ├── app.py               # FastAPI app factory
@@ -184,10 +189,21 @@ Tools are imported in `src/tools/__init__.py` to trigger registration, then reso
 
 `src/utils/errors.py` + `src/utils/llm.py` provide:
 
-- Error classification into categories (rate_limit, timeout, connection, etc.)
-- Exponential backoff with jitter
+- Error classification into categories. The HTTP status is checked first: 429 is a rate limit, 401/402/403 are auth errors, 413 (request too large) is not retried, 5xx is a server error, and any other 4xx is `BAD_REQUEST`. Only then is the error text read.
+- A missing provider package (`ImportError`) is an `AUTH_OR_CONFIG` error.
+- Exponential backoff with jitter (`invoke_with_provider_retry`). The analyst research loop and the final answer both use it.
 - Structured output retry with corrective messages
-- Graceful fallbacks in `BaseAgent._fallback_on_resilience_error()`
+- Graceful fallbacks in `BaseAgent._fallback_on_resilience_error()`. **Any classified error makes the agent return a `FAILED` finding instead of crashing the run.**
+
+### 4.6 API Key Pools
+
+Each provider can have several API keys: `GROQ_API_KEY`, `GROQ_API_KEY_2`, `GROQ_API_KEY_3`, and so on. The same works for `OPENROUTER_API_KEY` and `EXA_API_KEY`.
+
+- Each agent has a `key_slot` in `config/agents.yaml`. It tries that key first, then the next ones.
+- LLM side: `get_chat_model(llm_params, key_slot)` builds one model per key in a `KeyFailoverChain`. It moves to the next key on 401, 402, 403, or 429. When all keys fail, it raises the rate-limit error, so `invoke_with_provider_retry` waits and tries again.
+- Exa side: `BaseAgent.run` sets the `current_key_slot` ContextVar. `web_search` reads it.
+
+**One key per provider still works.** Extra keys only spread the rate limits.
 
 ---
 
@@ -243,16 +259,24 @@ api/routes/*           → api.dependencies, api.schemas, src.orchestrator.state
 
 ---
 
+### Dependency notes
+
+- `langchain-openrouter` is needed because the Technical, Risk, Validator and Reporter agents use an OpenRouter model. Without it, those agents fail with an `AUTH_OR_CONFIG` error.
+- `sentence-transformers` runs the embedding model locally. It pulls in `torch`, which is the largest install. The Dockerfile installs the CPU-only build of torch first to keep the image small.
+
+---
+
 ## 6. External Integrations
 
 | System | Integration Type | File | Purpose |
 |--------|-----------------|------|---------|
 | **Groq API** | LLM provider (default) | `src/utils/llm.py` | Chat model for all agents |
-| **OpenRouter** | Alternative LLM provider | `src/utils/llm.py` | Fallback/alternative model (TechnicalAgent override) |
+| **OpenRouter** | LLM provider for four agents | `src/utils/llm.py` | The model of the Technical, Risk, Validator and Reporter agents (`nvidia/nemotron-3.5-super-vl:free`, set in `config/agents.yaml`) |
 | **Exa API** | Public web search | `src/tools/web_search.py` | Current facts, competitor prices, regulations |
 | **Qdrant** | Vector database (local or remote) | `src/memory/long_term.py` | RAG over NileCart company documents |
 | **SQLite** | Run history persistence | `src/runs/store.py` | Store runs, events, results |
 | **React Dashboard** | Frontend UI | `frontend/` | Visualize runs, agent activity, reports |
+| **Hugging Face Spaces** | Hosting (Docker) | `Dockerfile`, `.github/workflows/deploy-space.yml` | Runs the API and dashboard in one container on port 7860 |
 
 ---
 
@@ -370,10 +394,10 @@ flowchart LR
     BB -->|state["validation"]| LG
     
     VAL -->|Revision Requested?| Router{Router}
-    Router -->|Yes| T1
-    Router -->|Yes| T2
-    Router -->|Yes| T3
-    Router -->|Yes| RISK
+    Router -->|"Yes: earliest stage with a flagged agent"| T1
+    Router -->|"Yes: earliest stage with a flagged agent"| T2
+    Router -->|"Yes: earliest stage with a flagged agent"| T3
+    Router -->|"Yes: earliest stage with a flagged agent"| RISK
     Router -->|No| REP[Reporter]
     
     REP -->|read findings + validation| BB
@@ -392,13 +416,9 @@ flowchart LR
 |-------|-------|---------------|--------|
 | **Entry** | Raw JSON idea | `BusinessIdea` validation (min 10, max 4000 chars) | `BusinessIdea` |
 | **Supervisor** | `BusinessIdea` + task descriptions | LLM generates briefs per agent | `TaskPlan` |
-| **Analysts** | `BusinessIdea` + brief + other findings + tool results | LLM tool research (≤5 rounds) → structured output | `AgentFinding` (or subclass) |
-| **Risk** | All Stage 1 findings | Risk scoring, register building | `RiskFinding` |
+| **Analysts** | `BusinessIdea` + brief + other findings + tool results | LLM tool research (≤5 rounds) → structured output → `_finalize()` | `AgentFinding` (or subclass). Financial numbers come from `compute_financials`. |
+| **Risk** | All Stage 1 findings | Risk register. The LLM gives likelihood and impact; code computes severity (`severity_of`). | `RiskFinding` |
 | **Validator** | All findings | Evidence/contradiction/assumption checks | `ValidationResult` |
 | **Router** | `ValidationResult` + `revision_count` | Decide revise vs. continue | Agent names or `next_stage` |
-| **Reporter** | All findings + validation | Markdown report generation | `FinalReport` |
+| **Reporter** | All findings + validation | LLM writes the Markdown (`ReportDraft`). Code adds the overall score and a "## Key numbers" section. | `FinalReport` (`markdown`, `overall_score`, `component_scores`) |
 | **Persistence** | Final state | JSON serialization | SQLite row |
-
----
-
-*Generated from repository analysis of `multi-agent-feasibility-analyzer` (branch: `feature/financial-agent`).*

@@ -15,6 +15,7 @@ sequenceDiagram
     participant COMP as Competitor
     participant RISK as Risk
     participant VAL as Validator
+    participant Router as Router
     participant REP as Reporter
     participant SQ as SQLite
 
@@ -32,7 +33,7 @@ sequenceDiagram
     LG->>COMP: Stage 1 (parallel)
 
     TECH->>BB: TechnicalFinding
-    FIN->>BB: AgentFinding
+    FIN->>BB: FinancialFinding
     COMP->>BB: CompetitorFinding
     BB->>LG: state["findings"] merged
 
@@ -46,12 +47,12 @@ sequenceDiagram
 
     LG->>Router: route_after_review()
     alt Revision requested & count ≤ max
-        Router->>TECH: rerun earliest stage
-    else
+        Router->>TECH: rerun the earliest stage with a flagged agent
+    else Approved or max reached
         Router->>REP: Stage 4
     end
 
-    REP->>BB: FinalReport (markdown)
+    REP->>BB: FinalReport (markdown + overall_score)
     BB->>LG: state["report"]
 
     LG->>RS: graph END → final state
@@ -68,7 +69,35 @@ sequenceDiagram
     participant BB as Blackboard
     participant LG as LangGraph
 
+    A->>A: set current_key_slot (its key_slot)
     A->>A: analyze(state)
+    alt classified error (rate limit, auth, bad request...)
+        A->>A: FAILED finding instead of a crash
+    end
     A->>BB: blackboard.post(finding, state)
     BB->>LG: state updated
+```
+
+## API Key Failover
+
+```mermaid
+sequenceDiagram
+    participant A as Agent
+    participant C as KeyFailoverChain
+    participant K1 as Own key (key_slot)
+    participant K2 as Next key
+    participant R as invoke_with_provider_retry
+
+    A->>R: invoke
+    R->>C: invoke
+    C->>K1: call
+    K1-->>C: 429 / 401 / 402 / 403
+    C->>K2: call
+    alt next key answers
+        K2-->>C: reply
+        C-->>A: reply
+    else every key failed
+        C-->>R: rate-limit error
+        R->>R: wait (Retry-After or backoff), then try all keys again
+    end
 ```
