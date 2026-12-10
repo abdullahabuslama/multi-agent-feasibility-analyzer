@@ -380,7 +380,7 @@ Every node first sets `current_key_slot` to the agent's `key_slot` (from `config
 
 ```
 ┌─────────────────────────────────────────────────────────────┐
-│  DECISION: KeyFailoverChain (src/utils/llm.py)              │
+│  DECISION: FailoverChain (src/utils/llm.py)              │
 │  ────────────────────────────                               │
 │                                                             │
 │  Try the agent's own key (key_slot), then the next keys.    │

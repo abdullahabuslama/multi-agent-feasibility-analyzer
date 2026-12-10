@@ -49,7 +49,7 @@ The agent then goes straight to the structured answer and `_finalize`.
 | `tests/test_runs.py` | Run history in SQLite, live events (SSE), reconnect with `Last-Event-ID`, the workflow endpoint, the dashboard fallback, and the run limit (`MAX_CONCURRENT_RUNS`, answer 429). |
 | `tests/test_config.py` | The YAML files load into typed models, and bad config fails at start-up. Agents in the same stage must use different `key_slot`s. |
 | `tests/test_key_pool.py` | Keys are read as `NAME`, `NAME_2`, `NAME_3`, ...; each `key_slot` starts with its own key; a missing key names the variable to set. |
-| `tests/test_llm.py` | One key gives a plain model. Several keys give a `KeyFailoverChain`. A rate-limited or bad key hands over to the next one. Errors are sorted by HTTP status. |
+| `tests/test_llm.py` | One key gives a plain model. Several keys give a `FailoverChain`. A rate-limited or bad key hands over to the next one. Errors are sorted by HTTP status. |
 | `tests/test_resilience.py` | Retry with backoff, and a `FAILED` finding instead of a crash. |
 | `tests/test_scoring.py` | The weighted overall score, and leaving out failed or unscored analysts. |
 | `tests/test_agents/` | One file per agent, plus the shared analyst loop (`test_analyst.py`) and `BaseAgent` (`test_base.py`). |

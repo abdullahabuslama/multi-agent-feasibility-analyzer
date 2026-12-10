@@ -83,7 +83,7 @@ sequenceDiagram
 ```mermaid
 sequenceDiagram
     participant A as Agent
-    participant C as KeyFailoverChain
+    participant C as FailoverChain
     participant K1 as Own key (key_slot)
     participant K2 as Next key
     participant R as invoke_with_provider_retry

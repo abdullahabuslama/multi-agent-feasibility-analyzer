@@ -79,7 +79,7 @@ flowchart TD
 | **Analyst Agent** | `src/agents/analyst.py` | Shared tool-research loop for 4 analysts |
 | **Agent Tools** | `src/tools/base.py` | `@register_tool` decorator + `TOOL_REGISTRY` |
 | **Financial Calculator** | `src/tools/financial_calculator.py` | `compute_financials()` (payback, ROI, TCO) and the `calculate_financials` tool |
-| **LLM Utils** | `src/utils/llm.py` | Chat model creation (one model per API key, in a `KeyFailoverChain`) + structured output with retries |
+| **LLM Utils** | `src/utils/llm.py` | Chat model creation (one model per API key, in a `FailoverChain`) + structured output with retries |
 | **Key Pool** | `src/utils/key_pool.py` | Which API key an agent tries first (`key_slot`) and which keys it tries next |
 | **Errors** | `src/utils/errors.py` | Sorts errors by HTTP status, then by text, into categories with a retry policy |
 | **Config Settings** | `config/settings.py` | `.env` loader + YAML config loaders. `PROVIDER_KEY_ENV` and `api_keys()` list each provider's keys. |
@@ -200,7 +200,7 @@ Tools are imported in `src/tools/__init__.py` to trigger registration, then reso
 Each provider can have several API keys: `GROQ_API_KEY`, `GROQ_API_KEY_2`, `GROQ_API_KEY_3`, and so on. The same works for `OPENROUTER_API_KEY` and `EXA_API_KEY`.
 
 - Each agent has a `key_slot` in `config/agents.yaml`. It tries that key first, then the next ones.
-- LLM side: `get_chat_model(llm_params, key_slot)` builds one model per key in a `KeyFailoverChain`. It moves to the next key on 401, 402, 403, or 429. When all keys fail, it raises the rate-limit error, so `invoke_with_provider_retry` waits and tries again.
+- LLM side: `get_chat_model(llm_params, key_slot)` builds one model per key in a `FailoverChain`. It moves to the next key on 401, 402, 403, or 429. When all keys fail, it raises the rate-limit error, so `invoke_with_provider_retry` waits and tries again.
 - Exa side: `BaseAgent.run` sets the `current_key_slot` ContextVar. `web_search` reads it.
 
 **One key per provider still works.** Extra keys only spread the rate limits.
