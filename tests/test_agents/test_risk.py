@@ -1,15 +1,12 @@
 """Unit and integration tests for `RiskAgent` and `RiskFinding`."""
 
-# [CHANGE] Added unit tests for RiskAgent covering RiskFinding schema,
-# deduplication of risk_register and assumption_driven_risks, source grounding,
-# and receiving other analysts' findings.
-
+import pytest
 from langchain_core.messages import AIMessage
 from langchain_core.tools import BaseTool, tool
 
 from config.settings import load_agents_config, load_tasks_config
 from src.agents import build_agent
-from src.agents.risk import RiskAgent, RiskCategory, RiskFinding, RiskItem, RiskLevel
+from src.agents.risk import RiskAgent, RiskCategory, RiskFinding, RiskItem, RiskLevel, severity_of
 from src.orchestrator.state import AgentFinding, Evidence, FindingStatus
 from tests.conftest import SAMPLE_IDEA, FakeChatModel
 
@@ -91,3 +88,40 @@ def test_risk_finding_deduplicates_and_verifies_sources(fake_llm: FakeChatModel)
     assert finding.risk_register[0].mitigation == "Mask PII before sending"
     assert finding.assumptions == ["DPA signed before launch"]
     assert [ev.source for ev in finding.evidence] == ["06_security_and_data_policy.md"]
+
+
+@pytest.mark.parametrize(
+    ("likelihood", "impact", "severity"),
+    [
+        (RiskLevel.LOW, RiskLevel.MEDIUM, RiskLevel.LOW),
+        (RiskLevel.LOW, RiskLevel.CRITICAL, RiskLevel.MEDIUM),
+        (RiskLevel.MEDIUM, RiskLevel.HIGH, RiskLevel.HIGH),
+        (RiskLevel.HIGH, RiskLevel.HIGH, RiskLevel.CRITICAL),
+    ],
+)
+def test_severity_is_likelihood_times_impact(likelihood, impact, severity) -> None:
+    assert severity_of(likelihood, impact) == severity
+
+
+def test_llm_severity_is_replaced_by_the_computed_one(fake_llm, monkeypatch) -> None:
+    fake_llm.answers[RiskFinding] = RiskFinding(
+        agent="risk",
+        status=FindingStatus.DONE,
+        summary="One risk.",
+        risk_register=[
+            RiskItem(
+                category=RiskCategory.SECURITY,
+                description="Chat leaks order data.",
+                likelihood=RiskLevel.HIGH,
+                impact=RiskLevel.HIGH,
+                severity=RiskLevel.LOW,  # wrong on purpose
+                mitigation="Mask PII.",
+            )
+        ],
+    )
+    agent = build_agent("risk")
+    monkeypatch.setattr(agent, "_research", lambda messages: messages)
+
+    finding = agent.analyze({"idea": SAMPLE_IDEA})
+
+    assert finding.risk_register[0].severity == RiskLevel.CRITICAL

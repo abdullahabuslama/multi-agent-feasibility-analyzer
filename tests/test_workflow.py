@@ -40,13 +40,7 @@ def test_full_run_collects_every_output(fake_llm, monkeypatch) -> None:
     graph = build_graph(get_checkpointer())
     result = graph.invoke({"idea": SAMPLE_IDEA}, RUN_CONFIG)
 
-    assert set(result["findings"]) == {
-        "technical",
-        "financial",
-        "competitor",
-        "risk",
-        "financial_agent_cl1",
-    }
+    assert set(result["findings"]) == {"technical", "financial", "competitor", "risk"}
     competitor = result["findings"]["competitor"]
     assert isinstance(competitor, CompetitorFinding)
     assert competitor.status == FindingStatus.DONE
@@ -108,13 +102,7 @@ def test_api_runs_an_analysis() -> None:
     assert response.status_code == 200
     body = response.json()
     assert body["thread_id"]
-    assert set(body["findings"]) == {
-        "technical",
-        "financial",
-        "competitor",
-        "risk",
-        "financial_agent_cl1",
-    }
+    assert set(body["findings"]) == {"technical", "financial", "competitor", "risk"}
     assert body["report"]["markdown"]
 
 

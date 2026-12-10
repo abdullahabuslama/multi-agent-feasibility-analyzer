@@ -7,6 +7,7 @@ from src.agents.competitor import CompetitorFinding, CompetitorProfile
 from src.memory import blackboard
 from src.orchestrator.state import Evidence, FindingStatus
 from tests.conftest import SAMPLE_IDEA
+from src.orchestrator.scoring import score_findings
 
 SOURCE = "https://example.com/product"
 FAKE_SOURCE = "https://example.org/unsupported"
@@ -42,7 +43,7 @@ def test_sourced_finding_and_handoff(fake_llm, monkeypatch):
     assert result.score is None
     assert CompetitorFinding.model_validate_json(result.model_dump_json()) == result
     assert "Synthetic threat" in build_agent("risk")._request(shared)
-    assert "competitive_threats" in build_agent("reporter")._request(shared, findings)
+    assert "competitive_threats" in build_agent("reporter")._request(shared, findings, score_findings(findings))
 
 
 def test_no_evidence_fails_closed(fake_llm, monkeypatch):
