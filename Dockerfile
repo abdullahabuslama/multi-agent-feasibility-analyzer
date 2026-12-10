@@ -1,5 +1,5 @@
-# One image with the API and the built dashboard, for Hugging Face Spaces
-# (Docker SDK) or any host that runs a container. See "Deploy" in README.md.
+# One image with the API and the built dashboard, for Render (render.yaml)
+# or any host that runs a container. See "Deploy" in README.md.
 
 # --- 1. Build the React dashboard -------------------------------------------
 FROM node:20-slim AS dashboard
@@ -15,16 +15,12 @@ FROM python:3.12-slim
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
     PIP_NO_CACHE_DIR=1 \
-    HF_HOME=/app/.cache/huggingface \
+    FASTEMBED_CACHE_PATH=/app/.cache/fastembed \
     PORT=7860
 
-# Hugging Face Spaces runs the container as user 1000.
+# Run as a normal user, not root.
 RUN useradd --create-home --uid 1000 user && mkdir /app && chown user:user /app
 WORKDIR /app
-
-# CPU-only torch first: the default build brings several GB of CUDA
-# libraries that a CPU host never uses.
-RUN pip install torch --index-url https://download.pytorch.org/whl/cpu
 
 # The dependencies from pyproject.toml, in their own layer, so a code change
 # does not reinstall them. The code itself runs from /app, not site-packages.
