@@ -25,6 +25,9 @@ class AgentConfig(_StrictModel):
     backstory: str = ""
     prompt_file: str
     tools: list[str] = Field(default_factory=list)
+    # Which API key this agent uses first, for its LLM and its tools.
+    # Agents that run in parallel should have different slots.
+    key_slot: int = Field(default=0, ge=0)
     llm: dict[str, Any] = Field(default_factory=dict)
 
 
@@ -67,8 +70,22 @@ class WorkflowConfig(_StrictModel):
         return self
 
 
+class ScoringConfig(_StrictModel):
+    """How the overall feasibility score is weighted, from `scoring:` in `config/tasks.yaml`."""
+
+    weights: dict[str, float] = Field(default_factory=dict)
+
+    @model_validator(mode="after")
+    def _check_weights(self) -> "ScoringConfig":
+        negative = sorted(name for name, weight in self.weights.items() if weight < 0)
+        if negative:
+            raise ValueError(f"Scoring weights cannot be negative: {negative}.")
+        return self
+
+
 class TasksConfig(_StrictModel):
     """The whole of `config/tasks.yaml`."""
 
     workflow: WorkflowConfig
+    scoring: ScoringConfig = Field(default_factory=ScoringConfig)
     tasks: dict[str, TaskConfig] = Field(default_factory=dict)

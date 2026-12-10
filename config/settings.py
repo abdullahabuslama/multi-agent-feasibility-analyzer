@@ -9,9 +9,11 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
+import os
+
 import yaml
 from dotenv import load_dotenv
-from pydantic import field_validator
+from pydantic import Field, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from config.models import AgentConfig, TasksConfig
@@ -21,6 +23,15 @@ CONFIG_DIR = PROJECT_ROOT / "config"
 PROMPTS_DIR = PROJECT_ROOT / "src" / "prompts"
 ENV_FILE = PROJECT_ROOT / ".env"
 
+# The environment variable that holds each provider's first API key.
+# Extra keys use the same name with `_2`, `_3`, ... (see `api_keys`).
+# A new provider is one line here.
+PROVIDER_KEY_ENV = {
+    "groq": "GROQ_API_KEY",
+    "openrouter": "OPENROUTER_API_KEY",
+    "exa": "EXA_API_KEY",
+}
+
 
 class Settings(BaseSettings):
     """Typed view of the environment. Field names match `.env.example`."""
@@ -29,8 +40,6 @@ class Settings(BaseSettings):
 
     llm_provider: str = "groq"
     llm_model: str = "openai/gpt-oss-120b"
-
-    exa_api_key: str = ""
 
     embedding_model: str = "sentence-transformers/all-MiniLM-L6-v2"
 
@@ -42,6 +51,9 @@ class Settings(BaseSettings):
     knowledge_base_dir: Path = Path("data/knowledge_base")
 
     runs_db_path: Path = Path(".runs/runs.sqlite")
+    # How many analyses may run at the same time. Each run spends the shared
+    # API keys, and parallel runs share their rate limits.
+    max_concurrent_runs: int = Field(default=1, ge=1)
 
     log_level: str = "INFO"
 
@@ -61,6 +73,36 @@ def get_settings() -> Settings:
     return Settings()
 
 
+def api_keys(provider: str) -> list[str]:
+    """Every API key set for `provider`, in order: `NAME`, `NAME_2`, `NAME_3`, ...
+
+    The scan stops at the first missing number, and empty values are
+    skipped. With only `NAME` set this is one key, as before key pools.
+    """
+    get_settings()  # makes sure `.env` is loaded into the environment
+    base_name = key_env_name(provider)
+    keys: list[str] = []
+    for number in range(1, 100):
+        name = base_name if number == 1 else f"{base_name}_{number}"
+        if name not in os.environ:
+            break
+        value = os.environ[name].strip()
+        if value:
+            keys.append(value)
+    return keys
+
+
+def key_env_name(provider: str) -> str:
+    """The environment variable of `provider`'s first key, e.g. GROQ_API_KEY."""
+    try:
+        return PROVIDER_KEY_ENV[provider.lower()]
+    except KeyError:
+        raise KeyError(
+            f"No API key variable is declared for provider '{provider}'. "
+            f"Add it to PROVIDER_KEY_ENV in config/settings.py."
+        ) from None
+
+
 @lru_cache
 def load_agents_config() -> dict[str, AgentConfig]:
     """Agent definitions from `config/agents.yaml`, keyed by agent name."""
@@ -71,12 +113,13 @@ def load_agents_config() -> dict[str, AgentConfig]:
 def load_tasks_config() -> TasksConfig:
     """Workflow and task definitions from `config/tasks.yaml`.
 
-    Also checks that every agent the workflow names is declared in
-    `config/agents.yaml`, because the two files are edited separately.
+    Also checks that every agent the workflow or the scoring weights name is
+    declared in `config/agents.yaml`, because the two files are edited separately.
     """
     config = TasksConfig(**_read_yaml("tasks.yaml"))
     workflow = config.workflow
-    undeclared = sorted(set([workflow.entry, *workflow.agents]) - set(load_agents_config()))
+    named = {workflow.entry, *workflow.agents, *config.scoring.weights}
+    undeclared = sorted(named - set(load_agents_config()))
     if undeclared:
         raise ValueError(f"tasks.yaml uses agents not declared in agents.yaml: {undeclared}.")
     return config

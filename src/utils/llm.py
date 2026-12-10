@@ -4,15 +4,17 @@ The provider and model come from `.env` (`LLM_PROVIDER`, `LLM_MODEL`).
 An agent can override them, or the temperature, in its `llm:` block in
 `config/agents.yaml`. Moving from Groq to another provider is a `.env`
 change plus installing that provider's LangChain package.
+
+When a provider has several API keys, the model tries the agent's own key
+first and moves to the next key on a rate limit (see `src/utils/key_pool.py`).
 """
 
 import time
 from typing import Any, Callable, TypeVar
 
 from langchain.chat_models import init_chat_model
-from langchain_core.language_models import BaseChatModel
 from langchain_core.messages import HumanMessage
-from langchain_core.runnables import Runnable, RunnableLambda
+from langchain_core.runnables import Runnable, RunnableConfig, RunnableLambda, RunnableWithFallbacks
 from pydantic import BaseModel
 
 from config.settings import get_settings
@@ -24,6 +26,7 @@ from src.utils.errors import (
     compute_backoff,
     extract_retry_after,
 )
+from src.utils.key_pool import FAILOVER_ERRORS, keys_in_failover_order
 from src.utils.logger import get_logger
 
 logger = get_logger(__name__)
@@ -35,6 +38,11 @@ T = TypeVar("T")
 # and on Groq's free tier (8,000 tokens per minute) one of them failed with
 # "429 rate limit" in a live run. An agent can still set its own `max_retries`.
 MAX_RETRIES = 6
+
+# With several keys, a rate-limited key should hand over to the next key at
+# once instead of waiting and retrying. When every key is limited,
+# `invoke_with_provider_retry` waits (respecting Retry-After) and tries again.
+POOLED_KEY_RETRIES = 0
 
 # "json_schema" makes the provider return JSON that matches the model, and
 # nothing else. The default way ("function_calling") lets the model answer
@@ -60,12 +68,62 @@ _STRUCTURED_CATEGORIES = frozenset(
 )
 
 
-def get_chat_model(llm_params: dict[str, Any] | None = None) -> BaseChatModel:
+def get_chat_model(llm_params: dict[str, Any] | None = None, key_slot: int = 0) -> Runnable:
+    """The chat model for one agent: its own key first, the provider's other keys as fallbacks.
+
+    The fallback chain still has `bind_tools` and `with_structured_output`:
+    LangChain applies them to every key's model.
+    """
     settings = get_settings()
-    params = {"max_retries": MAX_RETRIES, **(llm_params or {})}
+    params = dict(llm_params or {})
     model = params.pop("model", settings.llm_model)
     provider = params.pop("provider", settings.llm_provider)
-    return init_chat_model(model, model_provider=provider, **params)
+    keys = keys_in_failover_order(provider, key_slot)
+    retries = MAX_RETRIES if len(keys) == 1 else POOLED_KEY_RETRIES
+    params = {"max_retries": retries, **params}
+    models = [init_chat_model(model, model_provider=provider, api_key=key, **params) for key in keys]
+    logger.debug("Model %s/%s uses key slot %d of %d", provider, model, key_slot % len(keys), len(keys))
+    if len(models) == 1:
+        return models[0]
+    return KeyFailoverChain(runnable=models[0], fallbacks=models[1:], exceptions_to_handle=FAILOVER_ERRORS)
+
+
+class KeyFailoverChain(RunnableWithFallbacks):
+    """The same model once per API key: try each key in order until one answers.
+
+    Differs from LangChain's fallbacks in one way. When every key fails, it
+    raises a rate-limit error if any key was only rate limited, not simply
+    the first error. Then `invoke_with_provider_retry` waits and tries all
+    keys again, instead of giving up because one key was bad.
+
+    `bind_tools` and `with_structured_output` still work: the parent class
+    applies them to every key's model and keeps this class.
+    """
+
+    def invoke(self, input: Any, config: RunnableConfig | None = None, **kwargs: Any) -> Any:
+        errors: list[BaseException] = []
+        runnables = list(self.runnables)
+        for position, runnable in enumerate(runnables, start=1):
+            try:
+                return runnable.invoke(input, config, **kwargs)
+            except self.exceptions_to_handle as error:
+                errors.append(error)
+                if position < len(runnables):
+                    logger.warning(
+                        "Key %d of %d unusable (%s); trying the next key",
+                        position,
+                        len(runnables),
+                        classify_error(error).category,
+                    )
+        raise _error_worth_retrying(errors)
+
+
+def _error_worth_retrying(errors: list[BaseException]) -> BaseException:
+    """A rate-limit error if there is one (waiting helps), else the first error."""
+    return next(
+        (error for error in errors if classify_error(error).category == ErrorCategory.RATE_LIMIT),
+        errors[0],
+    )
 
 
 def invoke_with_provider_retry(fn: Callable[..., T], *args: Any, **kwargs: Any) -> T:
@@ -91,7 +149,7 @@ def invoke_with_provider_retry(fn: Callable[..., T], *args: Any, **kwargs: Any) 
             attempt += 1
 
 
-def structured_output(llm: BaseChatModel, schema: type[BaseModel]) -> Runnable:
+def structured_output(llm: Runnable, schema: type[BaseModel]) -> Runnable:
     """`llm`, set up to answer with an instance of `schema`, with separated provider & JSON retries."""
     runner = llm.with_structured_output(schema, method=STRUCTURED_OUTPUT_METHOD)
 
