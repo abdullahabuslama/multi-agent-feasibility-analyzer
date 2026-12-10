@@ -5,8 +5,6 @@ deduplication in one place so `TechnicalAgent`, `RiskAgent`, and future
 analysts do not duplicate them.
 """
 
-# [CHANGE] Extracted shared post-processing helpers from technical.py, risk.py, reporter.py, and validator.py.
-
 import json
 import re
 

@@ -16,10 +16,6 @@ complexity, requirements, dependencies, data requirements, security constraints,
 missing information, key assumptions, evidence, and feasibility score (0–10).
 """
 
-# [CHANGE] Added structured output models, research-message inspection, source
-# grounding checks, and deterministic post-processing for edge cases while
-# leaving parent classes (`BaseAgent`, `AnalystAgent`) unmodified.
-
 from dataclasses import dataclass, field
 from enum import StrEnum
 from typing import Literal
@@ -35,7 +31,7 @@ from src.utils.post_processing import SOURCE_TAG_RE, append_unique, dedupe_strin
 
 _NO_RESULTS_MARKERS = ("No matching company documents found.", "No matching web pages found.")
 _TOOL_FAILURE_PREFIXES = ("The tool failed:", "There is no tool named")
-Technical_specific_final_request = """
+TECHNICAL_FINAL_REQUEST = """
 Now produce the complete finding.
 - Evidence: Do not leave evidence empty when retrieved sources support your claims.
 Return all required fields in the structured output.
@@ -73,8 +69,6 @@ class SystemDependency(BaseModel):
     )
 
 
-# [CHANGE] Added `TechnicalFinding` subclassing `AgentFinding` so all technical-specific
-# fields are structured, validated, stored on the blackboard, and exposed by the API/UI.
 class TechnicalFinding(AgentFinding):
     """Structured output of the Technical Feasibility agent."""
 
@@ -98,7 +92,7 @@ class TechnicalFinding(AgentFinding):
         default_factory=list,
         description="Data sources, freshness (real-time vs batch), volume, and retention needs.",
     )
-    # [CHANGE] Explicitly scoped to technical/engineering build constraints (not risk scoring).
+    # Explicitly scoped to technical/engineering build constraints (not risk scoring).
     security_constraints: list[str] = Field(
         default_factory=list,
         description=(
@@ -112,7 +106,9 @@ class TechnicalFinding(AgentFinding):
         description="Open technical questions or missing facts that require engineering discovery.",
     )
 
-    evidence: list[Evidence] 
+    # Required here (no default), unlike in AgentFinding: the JSON schema then
+    # makes the LLM always write the field, which keeps it from dropping evidence.
+    evidence: list[Evidence]
 
 @dataclass
 class _ResearchSummary:
@@ -124,8 +120,6 @@ class _ResearchSummary:
     empty_queries: int = 0
 
 
-# [CHANGE] Implemented `TechnicalAgent` with custom `output_type` and deterministic
-# verification/post-processing around the inherited `_request` and `_research` helpers.
 class TechnicalAgent(AnalystAgent):
     output_type = TechnicalFinding
 
@@ -135,7 +129,7 @@ class TechnicalAgent(AnalystAgent):
 
         emit(EventKind.LLM_CALLED, self.name, purpose="final_answer")
         finding = structured_output(self.llm, self.output_type).invoke(
-            [*messages, HumanMessage(Technical_specific_final_request)]
+            [*messages, HumanMessage(TECHNICAL_FINAL_REQUEST)]
         )
 
         return _finalize_finding(finding, agent_name=self.name, has_tools=bool(self.tools), research=research_summary)
@@ -176,7 +170,7 @@ def _finalize_finding(
     dependencies = _dedupe_dependencies(finding.dependencies)
     evidence, unverified_sources = verify_evidence(finding.evidence, research.observed_sources)
 
-    # [CHANGE] Surface unverified citations, failed tool lookups, or missing evidence
+    # Surface unverified citations, failed tool lookups, or missing evidence
     # explicitly in `missing_information` instead of silently trusting ungrounded claims.
     for source in unverified_sources:
         missing_information = append_unique(

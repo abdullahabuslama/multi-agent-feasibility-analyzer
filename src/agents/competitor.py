@@ -1,6 +1,5 @@
 """Evidence-aware competitor and market analysis."""
 
-import re
 from typing import Literal
 
 from langchain_core.messages import HumanMessage, SystemMessage, ToolMessage
@@ -10,8 +9,8 @@ from src.agents.analyst import AnalystAgent
 from src.orchestrator.events import EventKind, emit
 from src.orchestrator.state import AgentFinding, FeasibilityState, FindingStatus
 from src.utils.llm import structured_output
+from src.utils.post_processing import SOURCE_TAG_RE
 
-_SOURCE_TAG = re.compile(r"^\[source:[ \t]*([^\]\r\n]+)\]", re.MULTILINE)
 _TOOL_FAILURE_PREFIXES = ("The tool failed:", "There is no tool named")
 _FINAL_REQUEST = (
     "Return the complete structured finding with evidence from the research. "
@@ -71,7 +70,7 @@ class CompetitorAgent(AnalystAgent):
                     tool_failed = True
                     continue
                 results.append(content)
-                sources.update(match.strip() for match in _SOURCE_TAG.findall(content))
+                sources.update(match.strip() for match in SOURCE_TAG_RE.findall(content))
 
         emit(EventKind.LLM_CALLED, self.name, purpose="final_answer")
         research = "\n\n".join(results) or "No tool results were retrieved."
