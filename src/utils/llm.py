@@ -74,35 +74,44 @@ _STRUCTURED_CATEGORIES = frozenset(
 
 
 def get_chat_model(llm_params: dict[str, Any] | None = None, key_slot: int = 0) -> Runnable:
-    """The chat model for one agent: its own key first, the provider's other keys as fallbacks.
+    """The chat model for one agent, with fallbacks: every key, then every fallback model.
 
-    The fallback chain still has `bind_tools` and `with_structured_output`:
-    LangChain applies them to every key's model.
+    Order: the main model with the agent's own key, then with the other keys;
+    then the first fallback model with every key, and so on. Providers count
+    daily limits per model, so a fallback model still works on a key whose
+    main model is used up for the day.
+
+    Fallback models come from the agent's `llm.fallback_models` in
+    `config/agents.yaml`. An agent on the default model gets
+    `LLM_FALLBACK_MODELS` from `.env` unless it names its own.
     """
     settings = get_settings()
     params = dict(llm_params or {})
+    uses_default_model = "model" not in params
     model = params.pop("model", settings.llm_model)
     provider = params.pop("provider", settings.llm_provider)
+    fallback_models = params.pop("fallback_models", settings.fallback_models if uses_default_model else [])
     keys = keys_in_failover_order(provider, key_slot)
-    retries = MAX_RETRIES if len(keys) == 1 else POOLED_KEY_RETRIES
+    options = [(name, key) for name in [model, *fallback_models] for key in keys]
+    retries = MAX_RETRIES if len(options) == 1 else POOLED_KEY_RETRIES
     params = {"max_retries": retries, **params}
-    models = [init_chat_model(model, model_provider=provider, api_key=key, **params) for key in keys]
-    logger.debug("Model %s/%s uses key slot %d of %d", provider, model, key_slot % len(keys), len(keys))
+    models = [init_chat_model(name, model_provider=provider, api_key=key, **params) for name, key in options]
+    logger.debug("Model %s/%s: key slot %d, %d options in all", provider, model, key_slot % len(keys), len(options))
     if len(models) == 1:
         return models[0]
-    return KeyFailoverChain(runnable=models[0], fallbacks=models[1:], exceptions_to_handle=FAILOVER_ERRORS)
+    return FailoverChain(runnable=models[0], fallbacks=models[1:], exceptions_to_handle=FAILOVER_ERRORS)
 
 
-class KeyFailoverChain(RunnableWithFallbacks):
-    """The same model once per API key: try each key in order until one answers.
+class FailoverChain(RunnableWithFallbacks):
+    """One model per (model, API key) option: try each in order until one answers.
 
-    Differs from LangChain's fallbacks in one way. When every key fails, it
-    raises a rate-limit error if any key was only rate limited, not simply
-    the first error. Then `invoke_with_provider_retry` waits and tries all
-    keys again, instead of giving up because one key was bad.
+    Differs from LangChain's fallbacks in one way. When every option fails,
+    it raises a rate-limit error if any option was only rate limited, not
+    simply the first error. Then `invoke_with_provider_retry` waits and tries
+    them all again, instead of giving up because one key was bad.
 
     `bind_tools` and `with_structured_output` still work: the parent class
-    applies them to every key's model and keeps this class.
+    applies them to every option's model and keeps this class.
     """
 
     def invoke(self, input: Any, config: RunnableConfig | None = None, **kwargs: Any) -> Any:
@@ -115,7 +124,7 @@ class KeyFailoverChain(RunnableWithFallbacks):
                 errors.append(error)
                 if position < len(runnables):
                     logger.warning(
-                        "Key %d of %d unusable (%s); trying the next key",
+                        "Option %d of %d unusable (%s); trying the next key or model",
                         position,
                         len(runnables),
                         classify_error(error).category,

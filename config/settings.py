@@ -40,6 +40,9 @@ class Settings(BaseSettings):
 
     llm_provider: str = "groq"
     llm_model: str = "openai/gpt-oss-120b"
+    # Comma-separated models to fall back to, on the same provider, when
+    # LLM_MODEL is rate limited on every key (e.g. its daily limit is used).
+    llm_fallback_models: str = ""
 
     embedding_model: str = "sentence-transformers/all-MiniLM-L6-v2"
 
@@ -56,6 +59,10 @@ class Settings(BaseSettings):
     max_concurrent_runs: int = Field(default=1, ge=1)
 
     log_level: str = "INFO"
+
+    @property
+    def fallback_models(self) -> list[str]:
+        return [name.strip() for name in self.llm_fallback_models.split(",") if name.strip()]
 
     @field_validator("qdrant_path", "knowledge_base_dir", "runs_db_path")
     @classmethod
