@@ -17,19 +17,15 @@ Output: a `RiskFinding` (subclass of `AgentFinding`) with `risk_register`,
 and `score` (0–10, where higher = lower / more manageable risk).
 """
 
-# [CHANGE] Implemented `RiskFinding`, `RiskItem`, and `RiskAgent` with deterministic
-# deduplication and source verification, without modifying parent classes.
-
 from enum import StrEnum
 
-from langchain_core.messages import HumanMessage, SystemMessage
+from langchain_core.messages import BaseMessage
 from pydantic import BaseModel, Field
 
-from src.agents.analyst import AnalystAgent, FINAL_ANSWER_REQUEST, format_request
+from src.agents.analyst import AnalystAgent
+from src.agents.request import format_request
 from src.memory import blackboard
-from src.orchestrator.events import EventKind, emit
 from src.orchestrator.state import AgentFinding, FeasibilityState, FindingStatus
-from src.utils.llm import structured_output
 from src.utils.post_processing import dedupe_strings, extract_observed_sources, serialize_finding, verify_evidence
 
 
@@ -55,6 +51,24 @@ class RiskLevel(StrEnum):
     CRITICAL = "critical"
 
 
+# Severity = likelihood x impact (proposal: "probability x impact with set
+# thresholds"). Each level counts 1-4; the product (1-16) is read against
+# these upper bounds, lowest first. Example: high (3) x high (3) = 9 -> critical.
+_LEVEL_POINTS = {RiskLevel.LOW: 1, RiskLevel.MEDIUM: 2, RiskLevel.HIGH: 3, RiskLevel.CRITICAL: 4}
+SEVERITY_THRESHOLDS = (
+    (2, RiskLevel.LOW),
+    (4, RiskLevel.MEDIUM),
+    (8, RiskLevel.HIGH),
+    (16, RiskLevel.CRITICAL),
+)
+
+
+def severity_of(likelihood: RiskLevel, impact: RiskLevel) -> RiskLevel:
+    """The severity for a likelihood and an impact, from SEVERITY_THRESHOLDS."""
+    points = _LEVEL_POINTS[likelihood] * _LEVEL_POINTS[impact]
+    return next(level for upper_bound, level in SEVERITY_THRESHOLDS if points <= upper_bound)
+
+
 class RiskItem(BaseModel):
     """One entry in the risk register."""
 
@@ -62,7 +76,10 @@ class RiskItem(BaseModel):
     description: str = Field(description="Concise description of the risk and its trigger.")
     likelihood: RiskLevel = Field(description="Probability of occurrence.")
     impact: RiskLevel = Field(description="Business or technical impact if it occurs.")
-    severity: RiskLevel = Field(description="Combined severity level.")
+    severity: RiskLevel = Field(
+        default=RiskLevel.LOW,
+        description="Computed by code from likelihood and impact; any value given here is replaced.",
+    )
     mitigation: str = Field(description="Concrete mitigation action.")
     related_assumption: str = Field(
         default="",
@@ -70,7 +87,6 @@ class RiskItem(BaseModel):
     )
 
 
-# [CHANGE] Added `RiskFinding` subclassing `AgentFinding` for structured risk registers.
 class RiskFinding(AgentFinding):
     """Structured output of the Risk Analysis agent."""
 
@@ -97,15 +113,8 @@ class RiskAgent(AnalystAgent):
         })
         return f"{request}\n\n{details}"
 
-    def analyze(self, state: FeasibilityState) -> RiskFinding:
-        messages = self._research([SystemMessage(self.system_prompt), HumanMessage(self._request(state))])
-        observed_sources = extract_observed_sources(messages)
-
-        emit(EventKind.LLM_CALLED, self.name, purpose="final_answer")
-        finding = structured_output(self.llm, self.output_type).invoke(
-            [*messages, HumanMessage(FINAL_ANSWER_REQUEST)]
-        )
-        return _finalize_finding(finding, agent_name=self.name, observed_sources=observed_sources)
+    def _finalize(self, finding: RiskFinding, messages: list[BaseMessage]) -> RiskFinding:
+        return _finalize_finding(finding, agent_name=self.name, observed_sources=extract_observed_sources(messages))
 
 
 def _finalize_finding(
@@ -129,6 +138,7 @@ def _finalize_finding(
             item.model_copy(
                 update={
                     "description": desc,
+                    "severity": severity_of(item.likelihood, item.impact),
                     "mitigation": item.mitigation.strip(),
                     "related_assumption": item.related_assumption.strip(),
                 }

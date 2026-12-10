@@ -8,26 +8,34 @@ Responsibilities (proposal §12 and §18):
 - Detailed findings from the four feasibility analysts.
 - Key assumptions, evidence, and any unresolved validation/missing-agent gaps.
 
-Output: a `FinalReport` containing `markdown`.
+Output: a `FinalReport` with the `markdown` report and the weighted overall
+score. The "Key numbers" section at the top of the report (scores, costs,
+ROI) is written by code from the findings, so those numbers never pass
+through the LLM.
 """
-
-# [CHANGE] Implemented `ReporterAgent` using `structured_output(self.llm, FinalReport)`
-# over the four analyst findings and validation state, without modifying `BaseAgent`.
 
 import json
 from typing import Any
 
 from langchain_core.messages import HumanMessage, SystemMessage
+from pydantic import BaseModel
 
 from src.agents.base import BaseAgent
 from src.agents.request import format_request, idea_sections
 from src.memory import blackboard
 from src.orchestrator.events import EventKind, emit
-from src.orchestrator.state import AgentFinding, FeasibilityState, FinalReport
+from src.orchestrator.scoring import FeasibilityScore, score_findings
+from src.orchestrator.state import AgentFinding, FeasibilityState, FinalReport, FindingStatus
 from src.utils.llm import structured_output
 from src.utils.post_processing import ANALYST_ORDER, serialize_finding
 
 _REPORT_HEADING = "# Feasibility report"
+
+
+class ReportDraft(BaseModel):
+    """What the LLM writes: only the Markdown. The scores are added by code."""
+
+    markdown: str
 
 
 class ReporterAgent(BaseAgent):
@@ -44,13 +52,16 @@ class ReporterAgent(BaseAgent):
                 )
             )
 
+        score = score_findings(findings)
         emit(EventKind.LLM_CALLED, self.name, purpose="final_report")
-        report = structured_output(self.llm, self.output_type).invoke(
-            [SystemMessage(self.system_prompt), HumanMessage(self._request(state, findings))]
+        draft = structured_output(self.llm, ReportDraft).invoke(
+            [SystemMessage(self.system_prompt), HumanMessage(self._request(state, findings, score))]
         )
-        return _finalize_report(report)
+        return _finalize_report(draft, findings, score)
 
-    def _request(self, state: FeasibilityState, findings: dict[str, AgentFinding]) -> str:
+    def _request(
+        self, state: FeasibilityState, findings: dict[str, AgentFinding], score: FeasibilityScore
+    ) -> str:
         """Build a compact, token-efficient request from the idea, analysts, and validation."""
         sections = idea_sections(state["idea"])
         brief = blackboard.read_brief(state, self.name)
@@ -61,8 +72,7 @@ class ReporterAgent(BaseAgent):
         if missing:
             sections["Missing analysts"] = ", ".join(missing)
 
-        # [CHANGE] Serialize each analyst finding compactly (skipping None and empty lists/strings)
-        # while preserving subclass fields (e.g., TechnicalFinding fields).
+        # Each finding compactly (no None or empty fields), with its subclass fields.
         sections["Analyst findings"] = "\n\n".join(
             f"### {name}\n{serialize_finding(finding)}" for name, finding in findings.items()
         )
@@ -80,6 +90,11 @@ class ReporterAgent(BaseAgent):
                 val_payload["revision_requests"] = validation.revision_requests
             sections["Validation status"] = json.dumps(val_payload, ensure_ascii=False)
 
+        if score.overall is not None:
+            # Computed by code. The report shows it in its own section, so the
+            # LLM only has to keep its recommendation consistent with it.
+            sections["Overall feasibility score (computed, 0-10)"] = str(score.overall)
+
         if self.task:
             sections["Expected output"] = self.task.expected_output
 
@@ -95,11 +110,28 @@ def _ordered_analyst_findings(findings: dict[str, AgentFinding]) -> dict[str, Ag
     return ordered
 
 
-def _finalize_report(report: FinalReport) -> FinalReport:
-    """Ensure the returned markdown is non-empty and starts with the expected report heading."""
-    markdown = report.markdown.strip()
-    if not markdown:
-        return FinalReport(markdown=f"{_REPORT_HEADING}\n\nNo report content was generated.")
-    if not markdown.startswith(_REPORT_HEADING):
+def _finalize_report(
+    draft: ReportDraft, findings: dict[str, AgentFinding], score: FeasibilityScore
+) -> FinalReport:
+    """Start the report with one heading and the code-written "Key numbers", and attach the score."""
+    markdown = draft.markdown.strip() or "No report content was generated."
+    if not markdown.startswith("# "):  # the LLM's own title, whatever its wording, is kept
         markdown = f"{_REPORT_HEADING}\n\n{markdown}"
-    return report.model_copy(update={"markdown": markdown})
+    heading, _, body = markdown.partition("\n")
+    markdown = f"{heading}\n\n{_key_numbers(findings, score)}\n{body.strip()}\n"
+    return FinalReport(markdown=markdown, overall_score=score.overall, component_scores=score.components)
+
+
+def _key_numbers(findings: dict[str, AgentFinding], score: FeasibilityScore) -> str:
+    """The "Key numbers" section: the weighted score, then each analyst's headline figures."""
+    overall = f"**{score.overall} / 10**" if score.overall is not None else "not available"
+    rows = [f"| Overall feasibility score | {overall} |"]
+    rows += [f"| {name.capitalize()} score | {value} / 10 |" for name, value in score.components.items()]
+    for finding in findings.values():
+        if finding.status != FindingStatus.DONE:
+            continue  # a failed finding has no numbers worth showing
+        rows += [f"| {label} | {value} |" for label, value in finding.key_figures().items()]
+    lines = ["## Key numbers", "", "| Measure | Value |", "|---|---|", *rows, ""]
+    if score.missing:
+        lines += [f"_Not in the overall score (failed or no score): {', '.join(score.missing)}._", ""]
+    return "\n".join(lines)

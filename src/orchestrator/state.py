@@ -80,6 +80,14 @@ class AgentFinding(BaseModel):
     assumptions: list[str] = Field(default_factory=list)
     evidence: list[Evidence] = Field(default_factory=list)
 
+    def key_figures(self) -> dict[str, str]:
+        """Headline numbers for the report's "Key numbers" section, label to value.
+
+        Computed by code, never by the LLM. A subclass with numbers worth
+        showing (cost, ROI) overrides this; the reporter needs no change.
+        """
+        return {}
+
 
 class ValidationResult(BaseModel):
     """The review agent's verdict on the findings."""
@@ -97,3 +105,7 @@ class FinalReport(BaseModel):
     """The report shown to management."""
 
     markdown: str
+    # Weighted overall feasibility score (0-10) and the analyst scores it
+    # was built from. Computed by `src/orchestrator/scoring.py`, not the LLM.
+    overall_score: float | None = Field(default=None, ge=0, le=10)
+    component_scores: dict[str, float] = Field(default_factory=dict)
