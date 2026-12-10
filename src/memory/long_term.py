@@ -1,7 +1,8 @@
 """Long-term memory: the company knowledge base stored in Qdrant.
 
 Documents are turned into vectors (lists of numbers that capture meaning)
-by a Sentence Transformers model and saved in a Qdrant collection. A search
+by a Sentence Transformers model (run with FastEmbed, see `embeddings.py`)
+and saved in a Qdrant collection. A search
 finds the passages whose meaning is closest to the question.
 
 Where the data lives:
@@ -22,6 +23,7 @@ from qdrant_client import QdrantClient
 from qdrant_client.models import Distance, VectorParams
 
 from config.settings import get_settings
+from src.memory.embeddings import FastEmbedEmbeddings
 
 EMPTY_STORE_MESSAGE = (
     "The company knowledge base is empty. "
@@ -65,10 +67,7 @@ def get_client() -> QdrantClient:
 
 @lru_cache
 def get_embeddings() -> Embeddings:
-    # Imported here because loading the model is slow; only pay for it when used.
-    from langchain_huggingface import HuggingFaceEmbeddings
-
-    return HuggingFaceEmbeddings(model_name=get_settings().embedding_model)
+    return FastEmbedEmbeddings(model_name=get_settings().embedding_model)
 
 
 def _vector_store() -> QdrantVectorStore:
