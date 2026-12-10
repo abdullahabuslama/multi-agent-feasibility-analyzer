@@ -8,11 +8,13 @@ Then open http://127.0.0.1:8000/docs to try the endpoints. After
 `npm run build` in `frontend/`, the dashboard is at http://127.0.0.1:8000/.
 """
 
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
+from fastapi.responses import JSONResponse
 
 from api.routes import analyses, runs, workflow
 from api.static import SinglePageApp
 from config.settings import PROJECT_ROOT
+from src.runs.service import RunLimitReachedError
 
 FRONTEND_DIST = PROJECT_ROOT / "frontend" / "dist"
 
@@ -24,6 +26,12 @@ app = FastAPI(
 app.include_router(analyses.router)
 app.include_router(runs.router)
 app.include_router(workflow.router)
+
+
+@app.exception_handler(RunLimitReachedError)
+def run_limit_reached(_request: Request, error: RunLimitReachedError) -> JSONResponse:
+    # 429 "Too Many Requests"; the dashboard shows `detail` under the form.
+    return JSONResponse(status_code=429, content={"detail": str(error)})
 
 
 @app.get("/health")

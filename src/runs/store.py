@@ -116,6 +116,10 @@ class RunStore:
             row = db.execute("SELECT * FROM runs WHERE id = ?", (run_id,)).fetchone()
         return _to_run(row) if row else None
 
+    def count_running(self) -> int:
+        with self._connect() as db:
+            return db.execute("SELECT COUNT(*) FROM runs WHERE status = ?", (RunStatus.RUNNING,)).fetchone()[0]
+
     def list_runs(self, limit: int = 100) -> list[RunRecord]:
         """The latest runs first."""
         with self._connect() as db:

@@ -29,4 +29,4 @@ def get_run_store() -> RunStore:
 def get_run_service(
     graph: CompiledStateGraph = Depends(get_graph), store: RunStore = Depends(get_run_store)
 ) -> RunService:
-    return RunService(graph, store)
+    return RunService(graph, store, max_concurrent_runs=get_settings().max_concurrent_runs)
