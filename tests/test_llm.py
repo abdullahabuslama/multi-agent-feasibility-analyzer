@@ -11,7 +11,8 @@ import src.utils.llm as llm_module
 from src.tools import resolve_tools
 from src.utils.errors import ErrorCategory, classify_error
 from src.utils.key_pool import FAILOVER_ERRORS
-from src.utils.llm import MAX_RETRIES, POOLED_KEY_RETRIES, KeyFailoverChain, get_chat_model
+from config.settings import get_settings
+from src.utils.llm import MAX_RETRIES, POOLED_KEY_RETRIES, FailoverChain, get_chat_model
 
 
 class _Answer(BaseModel):
@@ -112,7 +113,7 @@ def _groq_error(cls_name: str, status: int) -> Exception:
 
 
 def test_a_bad_key_hands_over_to_the_next() -> None:
-    chain = KeyFailoverChain(
+    chain = FailoverChain(
         runnable=_FailingModel(responses=["-"], error=_groq_error("AuthenticationError", 401)),
         fallbacks=[FakeListChatModel(responses=["second key"])],
         exceptions_to_handle=FAILOVER_ERRORS,
@@ -123,7 +124,7 @@ def test_a_bad_key_hands_over_to_the_next() -> None:
 def test_when_every_key_fails_a_rate_limit_wins_over_a_bad_key() -> None:
     # Key 1 is invalid, keys 2 and 3 are only busy: waiting helps, so the
     # chain must report the rate limit, not the 401.
-    chain = KeyFailoverChain(
+    chain = FailoverChain(
         runnable=_FailingModel(responses=["-"], error=_groq_error("AuthenticationError", 401)),
         fallbacks=[
             _FailingModel(responses=["-"], error=_groq_error("RateLimitError", 429)),
@@ -134,3 +135,29 @@ def test_when_every_key_fails_a_rate_limit_wins_over_a_bad_key() -> None:
     with pytest.raises(Exception) as raised:
         chain.invoke("hi")
     assert classify_error(raised.value).category == ErrorCategory.RATE_LIMIT
+
+
+def test_fallback_models_come_after_every_key_of_the_main_model(built_models, monkeypatch) -> None:
+    monkeypatch.setenv("GROQ_API_KEY_2", "key-2")
+    monkeypatch.setenv("LLM_FALLBACK_MODELS", "small-model, other-model")
+    get_settings.cache_clear()
+
+    get_chat_model({"temperature": 0}, key_slot=1)
+
+    assert [(call["model"], call["api_key"]) for call in built_models] == [
+        ("openai/gpt-oss-120b", "key-2"),
+        ("openai/gpt-oss-120b", "test-groq_api_key"),
+        ("small-model", "key-2"),
+        ("small-model", "test-groq_api_key"),
+        ("other-model", "key-2"),
+        ("other-model", "test-groq_api_key"),
+    ]
+
+
+def test_an_agent_with_its_own_model_gets_no_default_fallbacks(built_models, monkeypatch) -> None:
+    monkeypatch.setenv("LLM_FALLBACK_MODELS", "small-model")
+    get_settings.cache_clear()
+
+    get_chat_model({"provider": "OpenRouter", "model": "big-model"})
+
+    assert [call["model"] for call in built_models] == ["big-model"]

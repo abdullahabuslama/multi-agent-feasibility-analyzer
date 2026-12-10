@@ -6,8 +6,8 @@
   is downloaded and nothing is written to disk.
 - `run_store`: every test saves runs in its own temporary SQLite file,
   never in the real run history.
-- `fake_api_keys`: every provider has exactly one fake key, so no test sees
-  (or spends) the real keys in `.env`.
+- `fake_api_keys`: every provider has exactly one fake key and there are no
+  fallback models, so no test sees (or spends) the real keys in `.env`.
 """
 
 import os
@@ -123,9 +123,15 @@ def run_store(tmp_path: Path) -> Iterator[RunStore]:
 
 
 @pytest.fixture(autouse=True)
-def fake_api_keys(monkeypatch: pytest.MonkeyPatch) -> None:
+def fake_api_keys(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     get_settings()  # loads `.env` now, so it cannot bring the real keys back later
+    monkeypatch.setattr("config.settings.load_dotenv", lambda *_args, **_kwargs: None)
     for base_name in PROVIDER_KEY_ENV.values():
         for name in [name for name in os.environ if name == base_name or name.startswith(f"{base_name}_")]:
             monkeypatch.delenv(name)
         monkeypatch.setenv(base_name, f"test-{base_name.lower()}")
+    # No fallback models unless a test sets them; settings are re-read around each test.
+    monkeypatch.setenv("LLM_FALLBACK_MODELS", "")
+    get_settings.cache_clear()
+    yield
+    get_settings.cache_clear()
