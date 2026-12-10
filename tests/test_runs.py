@@ -36,7 +36,20 @@ def read_sse(client: TestClient, url: str, headers: dict[str, str] | None = None
     return ids, events
 
 
-def test_run_saves_every_agent_start_and_finish_in_order(run_store: RunStore) -> None:
+def test_run_saves_every_agent_start_and_finish_in_order(run_store: RunStore, monkeypatch) -> None:
+    from src.agents.competitor import CompetitorAgent, CompetitorFinding
+    from src.orchestrator.state import Evidence, FindingStatus
+
+    monkeypatch.setattr(
+        CompetitorAgent,
+        "analyze",
+        lambda self, _state: CompetitorFinding(
+            agent="competitor",
+            status=FindingStatus.DONE,
+            summary="Canned competitor finding.",
+            evidence=[Evidence(source="https://example.com/canned", snippet="Canned.")],
+        ),
+    )
     run_id, _ = run_service(run_store).run_and_wait(SAMPLE_IDEA)
 
     events = run_store.events(run_id)
@@ -80,6 +93,18 @@ def test_failed_agent_ends_the_run_as_failed(run_store: RunStore, monkeypatch: p
         raise RuntimeError("model is down")
 
     monkeypatch.setattr(TechnicalAgent, "analyze", broken_analyze)
+    from src.agents.competitor import CompetitorAgent, CompetitorFinding
+    from src.orchestrator.state import Evidence, FindingStatus
+    monkeypatch.setattr(
+        CompetitorAgent,
+        "analyze",
+        lambda self, _state: CompetitorFinding(
+            agent="competitor",
+            status=FindingStatus.DONE,
+            summary="Canned competitor finding.",
+            evidence=[Evidence(source="https://example.com/canned", snippet="Canned.")],
+        ),
+    )
 
     with pytest.raises(RuntimeError):
         run_service(run_store).run_and_wait(SAMPLE_IDEA)

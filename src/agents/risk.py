@@ -25,11 +25,12 @@ from enum import StrEnum
 from langchain_core.messages import HumanMessage, SystemMessage
 from pydantic import BaseModel, Field
 
-from src.agents.analyst import AnalystAgent, FINAL_ANSWER_REQUEST
+from src.agents.analyst import AnalystAgent, FINAL_ANSWER_REQUEST, format_request
+from src.memory import blackboard
 from src.orchestrator.events import EventKind, emit
 from src.orchestrator.state import AgentFinding, FeasibilityState, FindingStatus
 from src.utils.llm import structured_output
-from src.utils.post_processing import dedupe_strings, extract_observed_sources, verify_evidence
+from src.utils.post_processing import dedupe_strings, extract_observed_sources, serialize_finding, verify_evidence
 
 
 class RiskCategory(StrEnum):
@@ -85,6 +86,16 @@ class RiskFinding(AgentFinding):
 
 class RiskAgent(AnalystAgent):
     output_type = RiskFinding
+
+    def _request(self, state: FeasibilityState) -> str:
+        request = super()._request(state)
+        competitor = blackboard.read_findings(state).get("competitor")
+        if competitor is None:
+            return request
+        details = format_request({
+            "Structured competitor finding": serialize_finding(competitor),
+        })
+        return f"{request}\n\n{details}"
 
     def analyze(self, state: FeasibilityState) -> RiskFinding:
         messages = self._research([SystemMessage(self.system_prompt), HumanMessage(self._request(state))])
