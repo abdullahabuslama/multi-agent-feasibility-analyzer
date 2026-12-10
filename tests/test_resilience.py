@@ -115,6 +115,18 @@ def test_partial_workflow_continues_when_one_parallel_analyst_fails(
         raise TimeoutError("Technical provider timed out")
 
     monkeypatch.setattr(TechnicalAgent, "analyze", fail_technical)
+    from src.agents.competitor import CompetitorAgent, CompetitorFinding
+    from src.orchestrator.state import Evidence
+    monkeypatch.setattr(
+        CompetitorAgent,
+        "analyze",
+        lambda self, _state: CompetitorFinding(
+            agent="competitor",
+            status=FindingStatus.DONE,
+            summary="Canned competitor finding.",
+            evidence=[Evidence(source="https://example.com/canned", snippet="Canned.")],
+        ),
+    )
 
     emitted: list[tuple[EventKind, str | None]] = []
     monkeypatch.setattr(
