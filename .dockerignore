@@ -1,0 +1,24 @@
+# Secrets: keys go in the host's secret settings, never in the image.
+.env
+
+# Built or downloaded locally; the image builds its own.
+.venv/
+venv/
+frontend/node_modules/
+frontend/dist/
+.qdrant/
+.runs/
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+
+# Not needed to run the app
+.git/
+.github/
+.claude/
+.vscode/
+.idea/
+tests/
+docs/
+*.pdf
