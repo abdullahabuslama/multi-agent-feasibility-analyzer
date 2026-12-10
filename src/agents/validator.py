@@ -14,11 +14,6 @@ Responsibilities (proposal §5 and §12):
 Output: a `ValidationResult`.
 """
 
-# [CHANGE] Implemented `ValidatorAgent` using `structured_output(self.llm, ValidationResult)`
-# with compact full-finding serialization and deterministic completeness/evidence checks.
-
-import json
-
 from langchain_core.messages import HumanMessage, SystemMessage
 
 from src.agents.base import BaseAgent
@@ -70,7 +65,7 @@ def _finalize_validation(
         name for name in dedupe_strings(result.revision_requests) if name in valid_targets
     ]
 
-    # [CHANGE] Deterministic strict checks: missing analyst, non-DONE status, or empty evidence.
+    # Deterministic strict checks: missing analyst, non-DONE status, or empty evidence.
     for name in ANALYST_ORDER:
         finding = findings.get(name)
         if finding is None:

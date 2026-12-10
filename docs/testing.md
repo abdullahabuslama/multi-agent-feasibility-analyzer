@@ -1,197 +1,96 @@
-# Testing Document
+# Testing
 
-This document analyzes the testing strategy used in the repository.
+**The tests need no API key, no internet, and no running service.**
+There are 134 Python tests (`pytest`) and the dashboard tests (`npm test`).
+
+```bash
+pytest                      # all Python tests
+cd frontend && npm test     # dashboard tests (deriveRunView.test.ts)
+```
 
 ---
-## 1. Unit Testing
 
----
+## 1. How the tests stay offline
 
-## 1. Unit Testing
+Three fixtures in `tests/conftest.py` run for every test (`autouse=True`).
 
-### 1.1 Framework and Philosophy
+| Fixture | What it does |
+|---|---|
+| `fake_llm` | Replaces `get_chat_model` with a `FakeChatModel`. It returns a canned answer for each output model (`TaskPlan`, `AgentFinding`, `ValidationResult`, `ReportDraft`). |
+| `run_store` | Gives each test its own temporary SQLite run history. |
+| `fake_api_keys` | Removes the real keys and sets one fake key per provider (`GROQ_API_KEY`, `OPENROUTER_API_KEY`, `EXA_API_KEY`). So a real key in `.env` is never used by a test. |
 
-- **Framework:** `pytest` (version 9.x)
-- **Philosophy:** Tests use no API key, no network, and no external services. All agents receive a `fake_llm` fixture that returns canned responses.
-- **Test isolation:** Each test gets its own temporary SQLite database (via `run_store` fixture) and in-memory Qdrant with deterministic embeddings.
+One more fixture is used on request: `memory_store` gives an in-memory Qdrant with fake embeddings.
 
-### 1.2 Unit Test Pattern
+### The fake LLM
+
+- `fake_llm.answers[SomeModel] = ...` sets the answer for one output model.
+- An `AgentFinding` subclass (for example `TechnicalFinding`) gets the base `AgentFinding` answer when the test sets nothing more specific.
+- `fake_llm.tool_replies` is a list of `AIMessage`s. `bind_tools` replays them in order, then answers without asking for tools.
+- `fake_llm.seen` keeps the messages each structured call received. Use it to check what the agent sent to the LLM.
+
+### Skipping the research loop
+
+To test only the final step of an analyst, replace `_research`:
 
 ```python
-def test_agent_returns_typed_finding(fake_llm) -> None:
-    """`analyze()` must return a typed finding signed with the agent name."""
+monkeypatch.setattr(FinancialAgent, "_research", lambda self, messages: messages)
+```
+
+The agent then goes straight to the structured answer and `_finalize`.
 
 ---
 
-## 2. Integration Testing
+## 2. What each test file covers
 
-### 2.1 Integration Test Strategy
+| File | What it checks |
+|---|---|
+| `tests/test_workflow.py` | The full graph from supervisor to reporter. The revision loop stops at `max_revisions`. The router re-runs only the earliest stage with a flagged agent. `POST /analyses` works and rejects too-short ideas (422). |
+| `tests/test_runs.py` | Run history in SQLite, live events (SSE), reconnect with `Last-Event-ID`, the workflow endpoint, the dashboard fallback, and the run limit (`MAX_CONCURRENT_RUNS`, answer 429). |
+| `tests/test_config.py` | The YAML files load into typed models, and bad config fails at start-up. Agents in the same stage must use different `key_slot`s. |
+| `tests/test_key_pool.py` | Keys are read as `NAME`, `NAME_2`, `NAME_3`, ...; each `key_slot` starts with its own key; a missing key names the variable to set. |
+| `tests/test_llm.py` | One key gives a plain model. Several keys give a `KeyFailoverChain`. A rate-limited or bad key hands over to the next one. Errors are sorted by HTTP status. |
+| `tests/test_resilience.py` | Retry with backoff, and a `FAILED` finding instead of a crash. |
+| `tests/test_scoring.py` | The weighted overall score, and leaving out failed or unscored analysts. |
+| `tests/test_agents/` | One file per agent, plus the shared analyst loop (`test_analyst.py`) and `BaseAgent` (`test_base.py`). |
+| `tests/test_tools/` | `search_company_docs` and `web_search` (with a fake Exa client). `web_search` uses the calling agent's key and moves to the next key on a rate limit. |
 
-- **Full workflow tests** (`tests/test_workflow.py`) run the entire graph with the `fake_llm` fixture and verify that all four findings are collected, the validator approves, and the reporter generates a markdown report starting with `# Feasibility report`.
-- **SSE/event stream tests** (`tests/test_runs.py`) verify that the `/api/runs` endpoint correctly streams events and that the SQLite store persists run data across restarts.
-- **API tests** (`tests/test_workflow.py::test_api_runs_an_analysis`, `::test_api_rejects_too_short_idea`) test the `POST /analyses` and `POST /api/runs` endpoints end-to-end.
+---
 
-### 2.2 Integration Test Coverage
+## 3. Financial agent
 
-| Test | What it verifies |
-|------|-----------------|
-| `test_full_run_collects_every_output` | All four findings (technical, financial, competitor, risk) are collected; validator approves; reporter generates report |
-| `test_api_runs_an_analysis` | `POST /analyses` returns 200, all findings present, report markdown exists |
+File: `tests/test_agents/test_financial_agent.py`.
+
+**The tests check that every number comes from code, not from the LLM.**
+
+| Test | What it checks |
+|---|---|
+| `test_financial_agent_returns_typed_finding` | `analyze()` returns a `FinancialFinding` with `agent="financial"` and status `DONE`. |
+| `test_financial_agent_replaces_llm_numbers_with_computed_ones` | The LLM writes wrong numbers. The agent replaces them: payback 12.0, ROI 100.0, TCO 300,000. |
+| `test_financial_agent_drops_evidence_it_never_retrieved` | Evidence whose source no tool returned is removed. |
+| `test_the_calculator_tool_is_registered_for_the_agent` | `calculate_financials` is available to the agent. |
+| `test_payback_and_roi` | Four cost/benefit cases with known payback and ROI. |
+| `test_an_idea_that_loses_money_has_negative_roi_and_no_payback` | Cost above benefit: payback `None`, ROI -360.0. |
+| `test_no_one_time_cost_means_no_roi` | ROI is `None` without a one-time cost. |
+| `test_no_costs_and_no_benefit` | Payback and ROI `None`, TCO 0. |
+| `test_tco_uses_the_horizon` | TCO with a 12-month horizon. |
+| `test_the_tool_and_the_finding_give_the_same_numbers` | The tool text and the finding show the same numbers. |
+| `test_key_figures_show_the_computed_numbers` | The "Key numbers" text the reporter shows. |
+| `test_costs_cannot_be_negative` | Pydantic rejects negative costs. |
+
+The formulas are in [financial-calculation-methodology.md](financial-calculation-methodology.md).
+
+```bash
+pytest tests/test_agents/test_financial_agent.py -v
+```
 
 ---
 
-## 3. Mocking Approach
+## 4. Writing a new test
 
-### 3.1 `fake_llm` Fixture
+1. Put agent tests in `tests/test_agents/test_<agent>.py`.
+2. Set the LLM answer with `fake_llm.answers[YourFinding] = ...`.
+3. Build the state with a `BusinessIdea` and call `agent.analyze(state)`.
+4. Check the typed fields of the result, not only the summary text.
 
-All tests use the `fake_llm` fixture from `tests/conftest.py`. This fixture provides:
-
-- A `FakeChatModel` that returns canned `AgentFinding` responses when `with_structured_output(AgentFinding)` is called
-- A `bind_tools` implementation that replay `tool_replies` in order, then answers without asking for tools
-- The `fake_llm.answers` dict can be populated with custom responses per output type
-
-### 3.2 Monkeypatching `_research`
-
-To test the deterministic calculations, I'll monkeypatch `FinancialAgent._research` to return an empty list (no tool calls), forcing the agent to proceed directly to the final answer path.
-
-```python
-# In the test file:
-monkeypatch.setattr(FinancialAgent, "_research", lambda self, messages: [])
-```
-
-This forces the agent to proceed directly to `structured_output()` and the deterministic post-processing path, allowing me to verify the computed fields without worrying about Qdrant or web search results.
-
-### 3.3 Mocking `search_company_docs`
-
-Since the in-memory knowledge base is empty, `search_company_docs` will return "No matching company documents found." To avoid this interfering with the test, I'll monkeypatch the module-level function:
-
-```python
-# In the test file:
-from src.tools import search_company_docs
-
-# Override to return a custom response
-original = search_company_docs
-
-def mock_search_company_docs(query: str) -> str:
-    return "[source: dummy.doc]\nInitial cost: $1000\nRecurring cost: $100/month\nExpected savings: $200/month"
-
-# Apply the patch:
-import types
-src.tools.search_company_docs = types.FunctionType(
-    mock_search_company_docs,
-    types.ModuleType("src.tools")
-)
-```
-
-Or more simply, in the test file I can just patch the function used by the agent.
-
----
-## 3.4 Test Data Strategy
-
-| Test | Data Required | Source |
-|------|--------------|--------|
-| `test_financial_agent_returns_typed_finding` | `BusinessIdea`, `AgentFinding` | `fake_llm` fixture + `BusinessIdea` constructor |
-| `test_financial_agent_deterministic_calculations` | `BusinessIdea`, mocked `_research` | `fake_llm` + `monkeypatch` |
-
-No external test data files are required — all data is constructed inline.
-
----
-## 3.5 Coverage Expectations
-
-| Coverage Area | Current | Target | Gap |
-|--------------|---------|--------|-----|
-| `analyze()` method branches | 0% | 100% | 100% |
-| Evidence provenance checks | 0% (indirect) | 100% | 100% |
-| Deterministic calculation correctness | 0% | 100% | 100% |
-| `AgentFinding` type assertions | indirect (workflow tests) | direct (new unit tests) | 100% |
-```
-| `test_api_rejects_too_short_idea` | Short ideas (<10 chars) return 422 validation error |
-
----
-## 3. Agent Testing
-
-### 3.1 Financial Agent Testing Gap
-
-There is **no dedicated unit test** for the `FinancialAgent.analyze()` method in isolation with the new `FinancialFinding` subclass. The agent is only tested indirectly through:
-
-- `test_workflow.py::test_full_run_collects_every_output` — verifies the financial finding appears in the aggregate output
-- `test_runs.py` tests — verify the financial agent's start/finish events are recorded in the SSE stream
-
-### 3.2 Required Additional Tests
-
-I need to create the following tests in `tests/test_agents/test_financial_agent.py`:
-
-1. **`test_financial_agent_returns_typed_finding`** — verifies `analyze()` returns `FinancialFinding` with `agent="financial"` and `status=DONE`
-2. **`test_financial_agent_has_expected_output_type`** — verifies `FinancialAgent.output_type` is `FinancialFinding` (subclass of `AgentFinding`)
-3. **`test_financial_agent_deterministic_calculations`** — given a state with known cost/savings values, verifies the agent's Python code produces the correct payback period and ROI (this requires mocking the LLM output so the agent proceeds to the deterministic post-processing path)
-
-### 3.3 Test Data Strategy
-
-- **`fake_llm` fixture:** All tests use this fixture, which returns canned `FinancialFinding` responses when `with_structured_output(FinancialFinding)` is requested.
-- **Mocking the research loop:** To test the deterministic calculations, monkeypatch `FinancialAgent._research` to return an empty list, forcing the agent to proceed directly to the final answer path:
-
-```python
-import types
-import src.agents.financial
-
-def mock_research(self, messages):
-    return []
-
-src.agents.financial.FinancialAgent._research = types.MethodType(
-    mock_research, src.agents.financial.FinancialAgent)
-```
-
-### 3.4 Financial Finding Model
-
-The `FinancialFinding` model is now a subclass of `AgentFinding` in `src/agents/financial.py`, adding the following fields:
-
-- `costs: list[CostItem]` — cost breakdown with one-time and recurring components in EGP
-- `monthly_benefit_egp: float | None` — expected monthly benefit/savings
-- `payback_months: float | None` — payback period computed deterministically in Python
-- `roi_percentage: float | None` — return on investment computed deterministically in Python
-
-Tests should construct `FinancialFinding` with known values and verify the computed fields match expected results (e.g., payback_months = 12.0 for 120,000 EGP one-time cost / 10,000 EGP net monthly benefit).
-
-### 3.3 Coverage Expectations
-
-- **Current coverage:** The financial agent is exercised end-to-end through the workflow tests, but unit test coverage for the `analyze()` method is 0%.
-- **Target coverage:** 100% of the `analyze()` method branches should be covered, including:
-  - Normal flow (LLM returns, finding posted)
-  - Research loop with tool calls (mocked)
-  - Deterministic calculation path
-  - Edge case: empty assumptions, empty evidence
-```
-    from src.agents.financial import FinancialAgent
-    from config.models import AgentConfig
-    from src.orchestrator.state import BusinessIdea, FindingStatus
-    from src.tools.base import resolve_tools
-
-    agent = FinancialAgent(
-        name="financial",
-        config=AgentConfig(
-            class_path="src.agents.financial.FinancialAgent",
-            role="Financial Analyst",
-            goal="Test financial analysis",
-            backstory="Test backstory",
-            prompt_file="system_messages/financial.md",
-            tools=["search_company_docs"],
-        ),
-
-        system_prompt="You are a financial analyst.",
-        task=None,
-        tools=resolve_tools(["search_company_docs"]),
-    )
-
-    state = {"idea": BusinessIdea(
-        idea="Add an AI chat assistant for order tracking.",
-        context="Pilot budget around EGP 1.5 million.",
-    )}
-
-    result = agent.analyze(state)
-
-    assert isinstance(result, AgentFinding)
-    assert result.agent == "financial"
-    assert result.status == FindingStatus.DONE
-    assert isinstance(result.assumptions, list)
-    assert isinstance(result.evidence, list)
-```
+See [building_an_agent.md](building_an_agent.md) for a full example.

@@ -4,6 +4,10 @@
 dashboard. `run_and_wait()` runs it and waits, for `POST /analyses`. Both go
 through `_execute()`, which saves every event the graph emits and the final
 state, so a run looks the same in the store whichever way it was started.
+
+`max_concurrent_runs` caps how many runs may go at once. On a public
+deployment this protects the shared API keys: every run spends them, and
+runs at the same time also share their rate limits.
 """
 
 import threading
@@ -19,22 +23,43 @@ from src.utils.logger import get_logger
 
 logger = get_logger(__name__)
 
+# Checking the count and creating the run must happen as one step, or two
+# requests arriving together could both see a free place.
+_CREATE_LOCK = threading.Lock()
+
+
+class RunLimitReachedError(Exception):
+    """Too many runs are already going; the caller should try again later."""
+
+    def __init__(self, limit: int) -> None:
+        word = "analysis is" if limit == 1 else "analyses are"
+        super().__init__(f"{limit} {word} already running. Please wait for it to finish and try again.")
+
 
 class RunService:
-    def __init__(self, graph: CompiledStateGraph, store: RunStore) -> None:
+    def __init__(
+        self, graph: CompiledStateGraph, store: RunStore, max_concurrent_runs: int | None = None
+    ) -> None:
         self.graph = graph
         self.store = store
+        self.max_concurrent_runs = max_concurrent_runs  # None: no limit
 
     def start(self, idea: BusinessIdea) -> str:
         """Start a run in the background. Returns its id at once."""
-        run = self.store.create_run(idea)
-        threading.Thread(target=self._execute_in_background, args=(run.id, idea), daemon=True).start()
-        return run.id
+        run_id = self._create_run(idea)
+        threading.Thread(target=self._execute_in_background, args=(run_id, idea), daemon=True).start()
+        return run_id
 
     def run_and_wait(self, idea: BusinessIdea) -> tuple[str, dict[str, Any]]:
         """Run to the end. Returns the run id and the final state."""
-        run = self.store.create_run(idea)
-        return run.id, self._execute(run.id, idea)
+        run_id = self._create_run(idea)
+        return run_id, self._execute(run_id, idea)
+
+    def _create_run(self, idea: BusinessIdea) -> str:
+        with _CREATE_LOCK:
+            if self.max_concurrent_runs is not None and self.store.count_running() >= self.max_concurrent_runs:
+                raise RunLimitReachedError(self.max_concurrent_runs)
+            return self.store.create_run(idea).id
 
     def _execute_in_background(self, run_id: str, idea: BusinessIdea) -> None:
         try:

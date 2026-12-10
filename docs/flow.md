@@ -17,14 +17,16 @@ This document describes the complete execution flow of the Multi-Agent Feasibili
 │         ▼                                                   │
 │  api/app.py: FastAPI() instantiated                         │
 │  - Registers routers: analyses, runs, workflow              │
+│  - Registers the RunLimitReachedError handler (429)         │
 │  - Mounts SPA static files (if frontend/dist exists)        │
 │         │                                                   │
 │         ▼                                                   │
 │  Server listening on http://127.0.0.1:8000                  │
+│  (port 7860 in the Docker image)                            │
 └─────────────────────────────────────────────────────────────┘
 ```
 
-**Key point:** No graph or agents are built at startup. Construction is **lazy** — deferred to the first request.
+**Key point:** No graph or agents are built at startup. Construction is **lazy** — deferred to the first request. No LLM is created until an agent first uses it, so building the graph needs no API key.
 
 ---
 
@@ -53,7 +55,9 @@ This document describes the complete execution flow of the Multi-Agent Feasibili
 │  - Wires edges from YAML-declared stages                    │
 │         │                                                   │
 │         ▼                                                   │
-│  RunService(graph, store) created                           │
+│  RunService(graph, store, MAX_CONCURRENT_RUNS) created      │
+│  - If MAX_CONCURRENT_RUNS runs are already going:           │
+│    RunLimitReachedError → HTTP 429                          │
 └─────────────────────────────────────────────────────────────┘
 ```
 
@@ -105,6 +109,11 @@ The graph is built once (cached via `lru_cache` in `dependencies.py`):
 │  RUN STORE                                                  │
 │  ─────────────                                              │
 │  1. Open SQLite at RUNS_DB_PATH (.runs/runs.sqlite)         │
+│  2. Create tables if not exist: runs, events                │
+│  3. Mark any unfinished runs as FAILED                      │
+│     (server was stopped before completion)                  │
+└─────────────────────────────────────────────────────────────┘
+```
 
 ---
 
@@ -133,36 +142,52 @@ sequenceDiagram
     API->>RS: run_and_wait(idea)
     RS->>SQ: create_run(idea) → run_id
     RS->>LG: graph.stream({"idea": idea}, thread_id=run_id)
-    
+
     LG->>SUP: START → supervisor
     SUP->>BB: TaskPlan (briefs per agent)
     BB->>LG: state["plan"] = TaskPlan
-    
+
     LG->>TECH: Stage 1 (parallel)
     LG->>FIN: Stage 1 (parallel)
     LG->>COMP: Stage 1 (parallel)
-    
+
     TECH->>TECH: tool research (≤5 rounds)
     TECH->>BB: TechnicalFinding
-    FIN->>BB: AgentFinding
+    FIN->>BB: FinancialFinding
     COMP->>BB: CompetitorFinding
     BB->>LG: state["findings"] merged
-    
+
     LG->>RISK: Stage 2
     RISK->>BB: read all findings
     RISK->>BB: RiskFinding
     BB->>LG: state["findings"] updated
-    
+
     LG->>VAL: Stage 3 (review agent)
     VAL->>BB: read all findings
     VAL->>BB: ValidationResult + revision_count
     BB->>LG: state["validation"]
-    
+
     LG->>Router: route_after_review()
     alt Revision requested & count ≤ max
-        Router->>TECH: rerun earliest stage
+        Router->>TECH: rerun the earliest stage with a flagged agent
+        Note over Router,RISK: Only flagged agents of that stage rerun. Later stages (risk, validator) follow by the normal edges.
+    else Approved or max reached
+        Router->>REP: Stage 4
+    end
+
+    REP->>BB: read findings + validation
+    REP->>BB: FinalReport (markdown + overall_score)
+    BB->>LG: state["report"]
+
+    LG->>RS: graph END → final state
+    RS->>SQ: finish_run(run_id, DONE, result)
+    RS->>API: AnalysisResponse
+    API->>User: {plan, findings, validation, report}
+```
 
 ### 3.2 Detailed Agent Invocation Steps
+
+Every node first sets `current_key_slot` to the agent's `key_slot` (from `config/agents.yaml`). So the agent's LLM and its `web_search` calls start with the same API key.
 
 #### Step 3.2.1: Supervisor Node
 
@@ -178,7 +203,7 @@ sequenceDiagram
 │                 │                                           │
 │                 ▼                                           │
 │  1. Build request from idea + agent list                    │
-│  2. structured_output(llm, TaskPlan).invoke(request)       │
+│  2. structured_output(llm, TaskPlan).invoke(request)        │
 │  3. Filter briefs to known agents only                      │
 │  4. ensure_output() validates type                          │
 │  5. blackboard.post(TaskPlan, state)                        │
@@ -188,8 +213,6 @@ sequenceDiagram
 │  LangGraph merges: state["plan"] = TaskPlan                 │
 └─────────────────────────────────────────────────────────────┘
 ```
-        Router->>FIN: rerun earliest stage
-        Router->>COMP: rerun earliest stage
 
 #### Step 3.2.2: Analyst Nodes (Technical, Financial, Competitor)
 
@@ -199,19 +222,23 @@ sequenceDiagram
 │  ─────────────────────                                      │
 │  1. _research() - Tool research loop (≤5 rounds):           │
 │     - LLM.bind_tools(tools)                                 │
-│     - For each round:                                       │
+│     - For each round (wrapped in invoke_with_provider_retry)│
 │       a. LLM decides tool calls                             │
-│       b. Execute tools (search_company_docs, web_search)    │
+│       b. Execute tools (search_company_docs, web_search,    │
+│          calculate_financials for the financial agent)      │
 │       c. Feed results back to LLM                           │
 │     - Stop when LLM stops asking for tools                  │
 │         │                                                   │
 │         ▼                                                   │
-│  2. structured_output(llm, output_type).invoke()           │
+│  2. structured_output(llm, output_type).invoke()            │
 │     - FINAL_ANSWER_REQUEST appended                         │
 │     - Returns typed finding                                 │
 │         │                                                   │
 │         ▼                                                   │
-│  3. model_copy(agent=self.name, status=DONE)               │
+│  3. _finalize(finding, messages):                           │
+│     - base: model_copy(agent=self.name, status=DONE)        │
+│     - Financial: verify evidence, recompute payback,        │
+│       ROI, TCO with compute_financials                      │
 │  4. blackboard.post(finding, state)                         │
 │     → {"findings": {agent_name: finding}}                   │
 └─────────────────────────────────────────────────────────────┘
@@ -223,12 +250,18 @@ sequenceDiagram
 ┌─────────────────────────────────────────────────────────────┐
 │  RISK NODE (Stage 2)                                        │
 │  ───────────────────                                        │
-│  1. blackboard.read_findings(state) - gets all Stage 1     │
-│     findings (technical, financial, competitor)            │
+│  1. blackboard.read_findings(state) - gets all Stage 1      │
+│     findings (technical, financial, competitor)             │
 │  2. Append serialized competitor finding to request         │
-│  3. Same analyst loop: _research() → structured_output()   │
-│  4. _finalize_finding():                                    │
+│  3. Same analyst loop: _research() → structured_output()    │
+│  4. _finalize() → _finalize_finding():                      │
 │     - Deduplicate risk items                                │
+│     - severity = severity_of(likelihood, impact) (code)     │
+│     - Verify evidence provenance                            │
+│     - Normalize scores                                      │
+│  5. blackboard.post(RiskFinding, state)                     │
+└─────────────────────────────────────────────────────────────┘
+```
 
 #### Step 3.2.4: Validator Node
 
@@ -236,19 +269,20 @@ sequenceDiagram
 ┌─────────────────────────────────────────────────────────────┐
 │  VALIDATOR NODE (Stage 3 - Review Agent)                    │
 │  ─────────────────────────                                  │
-│  1. blackboard.read_findings(state) - all analyst findings │
+│  1. blackboard.read_findings(state) - all analyst findings  │
 │  2. blackboard.read_revision_count(state) - current count   │
-│  3. structured_output(llm, ValidationResult).invoke()      │
-│     - Checks: evidence, contradictions, calculations,      │
-│       assumptions, completeness                            │
-│     - Output: approved, issues, revision_requests          │
+│  3. structured_output(llm, ValidationResult).invoke()       │
+│     - Checks: evidence, contradictions, calculations,       │
+│       assumptions, completeness                             │
+│     - Output: approved, issues, revision_requests           │
 │  4. _finalize_validation():                                 │
 │     - Enforce valid revision targets                        │
-│     - Deterministic checks: missing findings, non-DONE,    │
+│     - Deterministic checks: missing findings, non-DONE,     │
 │       empty evidence                                        │
-│     - Increment revision_count if revision_requested       │
-│  5. blackboard.post(ValidationResult, state)               │
+│  5. blackboard.post(ValidationResult, state)                │
 │     → {"validation": result, "revision_count": n}           │
+│     (the blackboard adds 1 to revision_count when           │
+│      revisions are requested)                               │
 └─────────────────────────────────────────────────────────────┘
 ```
 
@@ -263,12 +297,41 @@ sequenceDiagram
 │                                                             │
 │  Logic:                                                     │
 │  1. needs_revision(state, max_revisions):                   │
-│     - validation.revision_requests non-empty AND           │
+│     - validation.revision_requests non-empty AND            │
 │       revision_count ≤ max_revisions                        │
 │         │                                                   │
 │         ▼                                                   │
 │  2. If needs_revision:                                      │
 │     - Find earliest stage with requested agent              │
+│     - Return that stage's requested agents (rerun them)     │
+│         │                                                   │
+│         ▼                                                   │
+│  3. If not needs_revision:                                  │
+│     - Return next_stage (reporter or END)                   │
+└─────────────────────────────────────────────────────────────┘
+```
+
+#### Step 3.2.6: Reporter Node
+
+```
+┌─────────────────────────────────────────────────────────────┐
+│  REPORTER NODE (Stage 4 - Final)                            │
+│  ───────────────────────                                    │
+│  1. blackboard.read_findings(state) - ordered findings      │
+│  2. score_findings(findings) - weighted overall score       │
+│     (weights from scoring.weights in tasks.yaml)            │
+│  3. blackboard.read_validation(state) - validation status   │
+│  4. structured_output(llm, ReportDraft).invoke()            │
+│     - LLM writes only the markdown                          │
+│  5. _finalize_report():                                     │
+│     - Ensure markdown starts with a "# " title              │
+│     - Insert the code-written "## Key numbers" section      │
+│       (scores + each DONE finding's key_figures())          │
+│     - Attach overall_score and component_scores             │
+│  6. blackboard.post(FinalReport, state)                     │
+│     → {"report": FinalReport}                               │
+└─────────────────────────────────────────────────────────────┘
+```
 
 ---
 
@@ -290,12 +353,49 @@ sequenceDiagram
 │  → Loop back to validator after rerun                       │
 │                                                             │
 │  FALSE branch:                                              │
+│  - No revision requested OR                                 │
+│  - revision_count > max_revisions                           │
+│  → Proceed to next_stage (reporter)                         │
+└─────────────────────────────────────────────────────────────┘
+```
+
+**Max revisions:** Default is 2 (configurable in `config/tasks.yaml`)
+
+### Decision Point 2: Tool Research Loop Exit
+
+```
+┌─────────────────────────────────────────────────────────────┐
+│  DECISION: AnalystAgent._research()                         │
+│  ────────────────────────────                               │
+│                                                             │
+│  Condition: LLM stops requesting tools OR                   │
+│  round_number ≥ max_tool_rounds (default: 5)                │
+│                                                             │
+│  TRUE: Exit loop, proceed to structured output              │
+│  FALSE: Continue calling tools                              │
+└─────────────────────────────────────────────────────────────┘
+```
+
+### Decision Point 3: Which API Key
+
+```
+┌─────────────────────────────────────────────────────────────┐
+│  DECISION: KeyFailoverChain (src/utils/llm.py)              │
+│  ────────────────────────────                               │
+│                                                             │
+│  Try the agent's own key (key_slot), then the next keys.    │
+│  Move to the next key on 401, 402, 403, or 429.             │
+│  All keys failed → raise the rate-limit error, so           │
+│  invoke_with_provider_retry waits and tries again.          │
+│  Still failing → the agent returns a FAILED finding.        │
+└─────────────────────────────────────────────────────────────┘
+```
 
 ---
 
 ## 5. Output Generation
 
-### 4.1 Final Output Structure
+### 5.1 Final Output Structure
 
 The `POST /analyses` endpoint returns `AnalysisResponse`:
 
@@ -320,12 +420,14 @@ The `POST /analyses` endpoint returns `AnalysisResponse`:
   },
   "revision_count": 0,
   "report": {
-    "markdown": "# Feasibility report\n\n..."
+    "markdown": "# Feasibility report\n\n## Key numbers\n...",
+    "overall_score": 6.7,
+    "component_scores": {"technical": 7.0, "financial": 6.5, "risk": 6.0, "competitor": 7.5}
   }
 }
 ```
 
-### 4.2 SSE Event Stream (Background Runs)
+### 5.2 SSE Event Stream (Background Runs)
 
 For `POST /api/runs`, events are streamed via Server-Sent Events:
 
@@ -341,7 +443,7 @@ For `POST /api/runs`, events are streamed via Server-Sent Events:
 | `run_finished` | Run completed successfully |
 | `run_failed` | Run failed with error |
 
-### 4.3 Dashboard Consumption
+### 5.3 Dashboard Consumption
 
 The React dashboard consumes SSE events to display:
 
@@ -350,77 +452,3 @@ The React dashboard consumes SSE events to display:
 - **Agent panel:** Live activity, brief, output with evidence links
 - **Live log:** Filterable event stream
 - **Report view:** Final markdown report
-```
-│  - No revision requested OR                                 │
-│  - revision_count > max_revisions                           │
-│  → Proceed to next_stage (reporter)                         │
-└─────────────────────────────────────────────────────────────┘
-```
-
-**Max revisions:** Default is 2 (configurable in `config/tasks.yaml`)
-
-### Decision Point 2: Tool Research Loop Exit
-
-```
-┌─────────────────────────────────────────────────────────────┐
-│  DECISION: AnalystAgent._research()                         │
-│  ────────────────────────────                               │
-│                                                             │
-│  Condition: LLM stops requesting tools OR                   │
-│  round_number ≥ max_tool_rounds (default: 5)               │
-│                                                             │
-│  TRUE: Exit loop, proceed to structured output              │
-│  FALSE: Continue calling tools                              │
-└─────────────────────────────────────────────────────────────┘
-```
-│     - Return that stage's agents (rerun them)              │
-│         │                                                   │
-│         ▼                                                   │
-│  3. If not needs_revision:                                  │
-│     - Return next_stage (reporter or END)                   │
-└─────────────────────────────────────────────────────────────┘
-```
-
-#### Step 3.2.6: Reporter Node
-
-```
-┌─────────────────────────────────────────────────────────────┐
-│  REPORTER NODE (Stage 4 - Final)                            │
-│  ───────────────────────                                    │
-│  1. blackboard.read_findings(state) - ordered findings      │
-│  2. blackboard.read_validation(state) - validation status   │
-│  3. blackboard.read_revision_count(state)                   │
-│  4. structured_output(llm, FinalReport).invoke()           │
-│     - Generates markdown report                             │
-│  5. _finalize_report():                                     │
-│     - Ensure markdown starts with "# Feasibility report"    │
-│     - Non-empty check                                       │
-│  6. blackboard.post(FinalReport, state)                     │
-│     → {"report": FinalReport}                               │
-└─────────────────────────────────────────────────────────────┘
-```
-│     - Verify evidence provenance                            │
-│     - Normalize scores                                      │
-│  5. blackboard.post(RiskFinding, state)                     │
-└─────────────────────────────────────────────────────────────┘
-```
-        Router->>RISK: rerun earliest stage
-        Router->>VAL: re-validate
-    else Approved or max reached
-        Router->>REP: Stage 4
-    end
-    
-    REP->>BB: read findings + validation
-    REP->>BB: FinalReport (markdown)
-    BB->>LG: state["report"]
-    
-    LG->>RS: graph END → final state
-    RS->>SQ: finish_run(run_id, DONE, result)
-    RS->>API: AnalysisResponse
-    API->>User: {plan, findings, validation, report}
-```
-│  2. Create tables if not exist: runs, events                │
-│  3. Mark any unfinished runs as FAILED                      │
-│     (server was stopped before completion)                  │
-└─────────────────────────────────────────────────────────────┘
-```

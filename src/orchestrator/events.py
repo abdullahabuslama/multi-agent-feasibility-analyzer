@@ -70,7 +70,7 @@ def publish_node_events(agent: str) -> Callable[[Callable[..., Any]], Callable[.
             except Exception as error:
                 emit(EventKind.AGENT_FAILED, agent, error=str(error))
                 raise
-            # [CHANGE] If an analyst returned FindingStatus.FAILED via centralized fallback,
+            # If an analyst returned FindingStatus.FAILED via centralized fallback,
             # emit AGENT_FAILED for the dashboard while still returning `update` so the workflow continues.
             failed_summary = _failed_finding_summary(update, agent)
             if failed_summary is not None:
@@ -93,7 +93,7 @@ def _failed_finding_summary(update: Any, agent: str) -> str | None:
         status = getattr(finding, "status", None)
         if str(status) == "failed":
             return str(getattr(finding, "summary", "Agent failed."))
-    # [CHANGE] Also emit AGENT_FAILED when ValidatorAgent returns its fallback ValidationResult.
+    # Also emit AGENT_FAILED when ValidatorAgent returns its fallback ValidationResult.
     validation = update.get("validation")
     if validation is not None and not getattr(validation, "approved", True):
         summary = str(getattr(validation, "summary", ""))

@@ -1,9 +1,5 @@
 """Unit tests for `ValidatorAgent`."""
 
-# [CHANGE] Added tests for ValidatorAgent covering schema, compact subclass
-# serialization, deterministic missing-evidence/missing-agent checks, and
-# revision_requests filtering.
-
 from src.agents import build_agent
 from src.agents.risk import RiskFinding, RiskLevel
 from src.agents.technical import FeasibilityVerdict, TechnicalFinding

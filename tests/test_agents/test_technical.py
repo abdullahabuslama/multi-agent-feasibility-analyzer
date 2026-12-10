@@ -1,9 +1,5 @@
 """Unit and integration tests for `TechnicalAgent` and `TechnicalFinding`."""
 
-# [CHANGE] Added dedicated test suite for TechnicalAgent covering structured fields,
-# source grounding, tool failure / empty search handling, deduplication, revision loops,
-# and API serialization.
-
 from fastapi.testclient import TestClient
 from langchain_core.messages import AIMessage
 from langchain_core.tools import BaseTool, tool
@@ -65,11 +61,11 @@ def test_technical_agent_builds_with_expected_schema_and_tools() -> None:
     assert agent.output_type is TechnicalFinding
     assert [t.name for t in agent.tools] == ["search_company_docs", "web_search"]
     assert "security_constraints" in agent.system_prompt
-    assert "Risk Agent" in agent.system_prompt  # [CHANGE] Updated to match prompt casing ("Risk Agent" with capital A)
+    assert "Risk Agent" in agent.system_prompt  # Updated to match prompt casing ("Risk Agent" with capital A)
 
 
 def test_technical_finding_fields_preserve_identity_and_serialize_via_api(fake_llm: FakeChatModel) -> None:
-    # [CHANGE] Verify TechnicalFinding extra fields pass through guardrails, blackboard, and FastAPI.
+    # Verify TechnicalFinding extra fields pass through guardrails, blackboard, and FastAPI.
     fake_llm.answers[TechnicalFinding] = TechnicalFinding(
         agent="wrong-name",
         status=FindingStatus.PENDING,
@@ -108,7 +104,7 @@ def test_technical_finding_fields_preserve_identity_and_serialize_via_api(fake_l
 
 
 def test_grounding_keeps_observed_sources_and_flags_hallucinated_citations(fake_llm: FakeChatModel) -> None:
-    # [CHANGE] Verify sources returned by tools stay in evidence while fabricated sources move to missing_information.
+    # Verify sources returned by tools stay in evidence while fabricated sources move to missing_information.
     fake_llm.tool_replies = [_ask_tool("fake_company_docs")]
     fake_llm.answers[TechnicalFinding] = TechnicalFinding(
         agent="technical",
@@ -128,7 +124,7 @@ def test_grounding_keeps_observed_sources_and_flags_hallucinated_citations(fake_
 
 
 def test_tool_failure_and_empty_search_are_recorded_in_missing_information(fake_llm: FakeChatModel) -> None:
-    # [CHANGE] Ensure TechnicalAgent handles down tools and empty search results gracefully.
+    # Ensure TechnicalAgent handles down tools and empty search results gracefully.
     fake_llm.tool_replies = [_ask_tool("fake_failing_tool"), _ask_tool("fake_empty_search")]
     fake_llm.answers[TechnicalFinding] = TechnicalFinding(
         agent="technical",
@@ -195,7 +191,7 @@ def test_cleanup_deduplicates_lists_and_dependencies(fake_llm: FakeChatModel) ->
 def test_revision_round_passes_validator_issues_to_technical_agent(
     fake_llm: FakeChatModel, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    # [CHANGE] Verify Validator -> Technical revision loop delivers reviewer issues on rerun.
+    # Verify Validator -> Technical revision loop delivers reviewer issues on rerun.
     verdicts = iter(
         [
             ValidationResult(

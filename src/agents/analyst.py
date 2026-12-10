@@ -10,8 +10,9 @@ Technical, Financial, Competitor, and Risk all work the same way:
 
 The loop is written once here, so the four agents cannot drift apart. A
 specialist changes its work through its prompt file, its task in
-`config/tasks.yaml`, or its `output_type`. It overrides `analyze` only when
-its work really differs.
+`config/tasks.yaml`, or its `output_type`. To check or complete the LLM's
+finding (verify sources, compute numbers), it overrides `_finalize`. It
+overrides `analyze` only when its work really differs.
 """
 
 from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, SystemMessage, ToolMessage
@@ -23,7 +24,7 @@ from src.agents.request import format_request, idea_sections
 from src.memory import blackboard
 from src.orchestrator.events import EventKind, emit
 from src.orchestrator.state import AgentFinding, FeasibilityState, FindingStatus
-from src.utils.llm import structured_output
+from src.utils.llm import invoke_with_provider_retry, structured_output
 from src.utils.logger import get_logger
 
 # How many times the LLM may ask for tools before it must answer. One round
@@ -35,8 +36,8 @@ MAX_TOOL_ROUNDS = 5
 TOOL_PREVIEW_CHARACTERS = 300
 
 FINAL_ANSWER_REQUEST = (
-    "Now write your finding. Cite every source you used as evidence, "
-    "and list every assumption you made."
+    "Now write your finding. Do not call any tools now: the research is over. "
+    "Cite every source you used as evidence, and list every assumption you made."
 )
 
 logger = get_logger(__name__)
@@ -51,6 +52,13 @@ class AnalystAgent(BaseAgent):
         finding = structured_output(self.llm, self.output_type).invoke(
             [*messages, HumanMessage(FINAL_ANSWER_REQUEST)]
         )
+        return self._finalize(finding, messages)
+
+    def _finalize(self, finding: AgentFinding, messages: list[BaseMessage]) -> AgentFinding:
+        """Turn the LLM's finding into the final one. `messages` holds the research.
+
+        Override to add checks or computed fields, and call this first.
+        """
         # Who wrote the finding and whether it is done are facts, not the LLM's choice.
         return finding.model_copy(update={"agent": self.name, "status": FindingStatus.DONE})
 
@@ -84,7 +92,8 @@ class AnalystAgent(BaseAgent):
         tools_by_name = {tool.name: tool for tool in self.tools}
         for round_number in range(1, self.max_tool_rounds + 1):
             emit(EventKind.LLM_CALLED, self.name, purpose="research", round=round_number)
-            reply: AIMessage = model.invoke(messages)
+            # Same retry policy as the final answer: wait and retry on rate limits.
+            reply: AIMessage = invoke_with_provider_retry(model.invoke, messages)
             messages = [*messages, reply]
             if not reply.tool_calls:
                 break

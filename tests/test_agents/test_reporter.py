@@ -1,11 +1,7 @@
 """Unit and integration tests for `ReporterAgent`."""
 
-# [CHANGE] Added test suite for ReporterAgent covering analyst finding aggregation
-# (including TechnicalFinding subclass fields), validation status forwarding,
-# missing/empty findings handling, and markdown heading normalization.
-
 from src.agents import build_agent
-from src.agents.reporter import ReporterAgent
+from src.agents.reporter import ReportDraft, ReporterAgent
 from src.agents.technical import FeasibilityVerdict, ImplementationComplexity, TechnicalFinding
 from src.orchestrator.state import (
     AgentFinding,
@@ -98,11 +94,35 @@ def test_reporter_normalizes_missing_heading_and_empty_markdown(fake_llm: FakeCh
         },
     }
 
-    fake_llm.answers[FinalReport] = FinalReport(markdown="## Executive Summary\nProceed with pilot.")
+    fake_llm.answers[ReportDraft] = ReportDraft(markdown="## Executive Summary\nProceed with pilot.")
     prefixed = build_agent("reporter").analyze(state)
-    assert prefixed.markdown.startswith("# Feasibility report\n\n## Executive Summary")
+    assert prefixed.markdown.startswith("# Feasibility report\n\n## Key numbers")
+    assert "## Executive Summary\nProceed with pilot." in prefixed.markdown
 
-    fake_llm.answers[FinalReport] = FinalReport(markdown="   ")
+    fake_llm.answers[ReportDraft] = ReportDraft(markdown="   ")
     empty_fallback = build_agent("reporter").analyze(state)
     assert empty_fallback.markdown.startswith("# Feasibility report")
     assert "No report content was generated." in empty_fallback.markdown
+
+
+def test_report_keeps_one_title_and_hides_numbers_of_failed_findings(fake_llm: FakeChatModel) -> None:
+    from src.agents.financial import CostItem, FinancialFinding
+
+    state = {
+        "idea": SAMPLE_IDEA,
+        "findings": {
+            "technical": AgentFinding(agent="technical", status=FindingStatus.DONE, summary="Ok.", score=6.0),
+            "financial": FinancialFinding(
+                agent="financial", status=FindingStatus.FAILED, summary="Rate limited.",
+                costs=[CostItem(item="x", one_time_egp=1)],
+            ),
+        },
+    }
+    fake_llm.answers[ReportDraft] = ReportDraft(markdown="# Feasibility Report: WISMO bot\n\n## Summary\nGo.")
+
+    report = build_agent("reporter").analyze(state)
+
+    assert report.markdown.count("\n# ") == 0 and report.markdown.startswith("# Feasibility Report: WISMO bot")
+    assert "One-time cost" not in report.markdown
+    assert report.overall_score == 6.0
+    assert report.component_scores == {"technical": 6.0}

@@ -6,8 +6,11 @@
   is downloaded and nothing is written to disk.
 - `run_store`: every test saves runs in its own temporary SQLite file,
   never in the real run history.
+- `fake_api_keys`: every provider has exactly one fake key, so no test sees
+  (or spends) the real keys in `.env`.
 """
 
+import os
 from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
@@ -20,10 +23,12 @@ from pydantic import BaseModel
 from qdrant_client import QdrantClient
 
 from api.app import app
+from config.settings import PROVIDER_KEY_ENV, get_settings
 from api.dependencies import get_run_store
 from src.agents import base as agents_base
+from src.agents.reporter import ReportDraft
 from src.memory import long_term
-from src.orchestrator.state import AgentBrief, AgentFinding, BusinessIdea, Evidence, FinalReport, FindingStatus, TaskPlan, ValidationResult
+from src.orchestrator.state import AgentBrief, AgentFinding, BusinessIdea, Evidence, FindingStatus, TaskPlan, ValidationResult
 from src.runs.store import RunStore
 
 SAMPLE_IDEA = BusinessIdea(
@@ -48,10 +53,8 @@ FAKE_FINDING = AgentFinding(
     evidence=[Evidence(source="canned.md", snippet="Canned evidence.")],
 )
 
-# [CHANGE] Default FinalReport answer for FakeChatModel now that ReporterAgent calls the LLM.
-FAKE_REPORT = FinalReport(markdown="# Feasibility report\n\nCanned feasibility report.")
+FAKE_REPORT = ReportDraft(markdown="# Feasibility report\n\nCanned feasibility report.")
 
-# [CHANGE] Default ValidationResult answer for FakeChatModel now that ValidatorAgent calls the LLM.
 FAKE_VALIDATION = ValidationResult(approved=True, summary="Canned validation.")
 
 
@@ -74,7 +77,7 @@ class FakeChatModel:
             # Direct hit.
             if schema in self.answers:
                 return self.answers[schema]
-            # [CHANGE] Support AgentFinding subclasses (e.g. TechnicalFinding) when a test
+            # Support AgentFinding subclasses (e.g. TechnicalFinding) when a test
             # only populates the base AgentFinding answer in `fake_llm.answers`.
             for base in schema.__mro__[1:]:
                 if base in self.answers:
@@ -95,10 +98,10 @@ def fake_llm(monkeypatch: pytest.MonkeyPatch) -> FakeChatModel:
             TaskPlan: FAKE_PLAN,
             AgentFinding: FAKE_FINDING,
             ValidationResult: FAKE_VALIDATION,
-            FinalReport: FAKE_REPORT,
+            ReportDraft: FAKE_REPORT,
         }
     )
-    monkeypatch.setattr(agents_base, "get_chat_model", lambda _params=None: model)
+    monkeypatch.setattr(agents_base, "get_chat_model", lambda _params=None, _key_slot=0: model)
     return model
 
 
@@ -117,3 +120,12 @@ def run_store(tmp_path: Path) -> Iterator[RunStore]:
     app.dependency_overrides[get_run_store] = lambda: store
     yield store
     app.dependency_overrides.pop(get_run_store, None)
+
+
+@pytest.fixture(autouse=True)
+def fake_api_keys(monkeypatch: pytest.MonkeyPatch) -> None:
+    get_settings()  # loads `.env` now, so it cannot bring the real keys back later
+    for base_name in PROVIDER_KEY_ENV.values():
+        for name in [name for name in os.environ if name == base_name or name.startswith(f"{base_name}_")]:
+            monkeypatch.delenv(name)
+        monkeypatch.setenv(base_name, f"test-{base_name.lower()}")

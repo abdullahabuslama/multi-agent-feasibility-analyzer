@@ -15,7 +15,7 @@ import importlib
 from abc import ABC, abstractmethod
 from typing import Any, ClassVar
 
-from langchain_core.language_models import BaseChatModel
+from langchain_core.runnables import Runnable
 from langchain_core.tools import BaseTool
 from pydantic import BaseModel
 
@@ -32,6 +32,7 @@ from src.orchestrator.state import (
 from src.tools import resolve_tools
 from src.utils.errors import ErrorCategory, ResilienceError, classify_error
 from src.utils.guardrails import ensure_output
+from src.utils.key_pool import current_key_slot
 from src.utils.llm import get_chat_model
 from src.utils.logger import get_logger
 
@@ -63,13 +64,13 @@ class BaseAgent(ABC):
         self.system_prompt = system_prompt
         self.task = task
         self.tools = tools
-        self._llm: BaseChatModel | None = None
+        self._llm: Runnable | None = None
 
     @property
-    def llm(self) -> BaseChatModel:
+    def llm(self) -> Runnable:
         # Created on first use, so building the graph needs no API key.
         if self._llm is None:
-            self._llm = get_chat_model(self.config.llm)
+            self._llm = get_chat_model(self.config.llm, self.config.key_slot)
         return self._llm
 
     @abstractmethod
@@ -78,6 +79,8 @@ class BaseAgent(ABC):
 
     def run(self, state: FeasibilityState) -> dict[str, Any]:
         """The graph node: analyze, check, and post the result."""
+        # Tools this agent calls (web search) use the same key slot as its LLM.
+        slot_token = current_key_slot.set(self.config.key_slot)
         try:
             output = ensure_output(self.analyze(state), self.name, self.output_type)
         except Exception as error:
@@ -85,6 +88,8 @@ class BaseAgent(ABC):
             if fallback is None:
                 raise
             output = ensure_output(fallback, self.name, self.output_type)
+        finally:
+            current_key_slot.reset(slot_token)
         return blackboard.post(output, state)
 
     def _fallback_on_resilience_error(self, error: Exception, state: FeasibilityState) -> BaseModel | None:

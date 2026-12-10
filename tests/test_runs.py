@@ -15,11 +15,11 @@ from src.agents.technical import TechnicalAgent
 from src.memory.short_term import get_checkpointer
 from src.orchestrator.events import EventKind
 from src.orchestrator.graph import build_graph
-from src.runs.service import RunService
+from src.runs.service import RunLimitReachedError, RunService
 from src.runs.store import SERVER_STOPPED_ERROR, RunStatus, RunStore
 from tests.conftest import SAMPLE_IDEA
 
-ANALYSTS = {"technical", "financial", "competitor", "risk", "financial_agent_cl1"}
+ANALYSTS = {"technical", "financial", "competitor", "risk"}
 
 
 def run_service(store: RunStore) -> RunService:
@@ -191,3 +191,21 @@ def test_dashboard_paths_fall_back_to_the_app_but_api_paths_do_not(tmp_path: Pat
 
     assert client.get("/runs/some-id").text == "<html>dashboard</html>"
     assert client.get("/api/no-such-endpoint").status_code == 404
+
+
+def test_a_new_run_is_refused_while_the_limit_is_reached(run_store: RunStore) -> None:
+    run_store.create_run(SAMPLE_IDEA)  # one run still going
+    service = RunService(build_graph(get_checkpointer()), run_store, max_concurrent_runs=1)
+
+    with pytest.raises(RunLimitReachedError, match="already running"):
+        service.start(SAMPLE_IDEA)
+    assert run_store.count_running() == 1
+
+
+def test_the_api_answers_429_when_the_limit_is_reached(run_store: RunStore) -> None:
+    run_store.create_run(SAMPLE_IDEA)  # the default limit is 1
+
+    response = TestClient(app).post("/api/runs", json=SAMPLE_IDEA.model_dump())
+
+    assert response.status_code == 429
+    assert "already running" in response.json()["detail"]

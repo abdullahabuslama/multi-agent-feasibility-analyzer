@@ -25,18 +25,19 @@ The following agents are currently defined in the system:
 - **Output**: `TechnicalFinding` with technical assessment, score, assumptions, evidence
 - **Base Class**: `AnalystAgent`
 - **Tools**: `search_company_docs`, `web_search`
+- **Model**: OpenRouter `nvidia/nemotron-3.5-super-vl:free` (needs `OPENROUTER_API_KEY`). Risk, Validator and Reporter use the same OpenRouter model (their requests are too big for Groq's free tier); Supervisor, Financial and Competitor use Groq `openai/gpt-oss-120b`.
 - **Configuration**: `config/agents.yaml` - technical entry
 
 ### Financial Agent
 
 - **Role**: Financial feasibility analysis
-- **Goal**: Estimate costs, savings, ROI, and payback period
+- **Goal**: Estimate costs, savings, ROI, payback period, and total cost of ownership
 - **Stage**: Stage 1 (runs in parallel with Technical and Competitor)
 - **Output**: `FinancialFinding` (subclass of `AgentFinding` with cost/benefit fields)
 - **Base Class**: `AnalystAgent`
-- **Tools**: `search_company_docs`, `web_search`
+- **Tools**: `search_company_docs`, `web_search`, `calculate_financials`
 - **Configuration**: `config/agents.yaml` - financial entry
-- **Design**: See `docs/financial-finding-design.md` for detailed output model
+- **Numbers**: payback, ROI, and TCO are computed by code (`compute_financials`), never by the LLM. See [financial-calculation-methodology.md](financial-calculation-methodology.md).
 
 ### Competitor Agent
 
@@ -54,6 +55,7 @@ The following agents are currently defined in the system:
 - **Goal**: Identify and score risks with probability × impact, with mitigations
 - **Stage**: Stage 2 (runs after Stage 1 findings are collected)
 - **Output**: `RiskFinding` with risk register, score, assumptions, evidence
+- **Severity**: computed by code with `severity_of(likelihood, impact)`. Points: low 1, medium 2, high 3, critical 4. The product gives the severity: ≤2 low, ≤4 medium, ≤8 high, else critical.
 - **Base Class**: `AnalystAgent`
 - **Tools**: `search_company_docs`, `web_search`
 - **Configuration**: `config/agents.yaml` - risk entry
@@ -65,6 +67,8 @@ The following agents are currently defined in the system:
 - **Stage**: Stage 3 (runs alone - no other agents in this stage)
 - **Output**: `ValidationResult` with approved/summary/issues/revision_requests
 - **Base Class**: `BaseAgent`
+- **Checks by code**: a missing finding, a finding that is not `DONE`, or a finding without evidence always sends that agent back.
+- **Revisions**: the workflow re-runs the earliest stage that has a flagged agent, at most 2 times (`max_revisions`).
 - **Configuration**: `config/agents.yaml` - validator entry
 
 ### Reporter Agent
@@ -72,25 +76,25 @@ The following agents are currently defined in the system:
 - **Role**: Report generation
 - **Goal**: Generate final markdown report with evidence-based recommendation
 - **Stage**: Stage 4 (final stage)
-- **Output**: `FinalReport` with markdown report
+- **Output**: `FinalReport` with `markdown`, `overall_score`, and `component_scores`
 - **Base Class**: `BaseAgent`
+- **How**: the LLM writes only the Markdown (`ReportDraft`). Code adds a "## Key numbers" section under the title (scores and each finding's `key_figures()`) and the weighted score from `src/orchestrator/scoring.py`.
 - **Configuration**: `config/agents.yaml` - reporter entry
 
 ## Agent Workflow
 
-```mermaid
-flowchart TD
-    START --> Supervisor
-    Supervisor --> [technical, financial, competitor] (Stage 1 — parallel)
-    Stage 1 → risk (Stage 2)
-    risk → validator (Stage 3 — review agent alone)
-    validator → Router
-        ├─ revision requested AND revision_count ≤ max_revisions (2)
-        │   → rerun earliest stage containing requested agent
-        │   → after rerun: loop back to validator
-        └─ approved OR max_revisions reached
-            → reporter (Stage 4)
-    reporter → END
+```
+START --> Supervisor
+Supervisor --> [technical, financial, competitor] (Stage 1 — parallel)
+Stage 1 → risk (Stage 2)
+risk → validator (Stage 3 — review agent alone)
+validator → Router
+    ├─ revision requested AND revision_count ≤ max_revisions (2)
+    │   → rerun earliest stage containing requested agent
+    │   → after rerun: loop back to validator
+    └─ approved OR max_revisions reached
+        → reporter (Stage 4)
+reporter → END
 ```
 
 ## Adding a New Agent
@@ -100,7 +104,7 @@ To add a new agent to the system:
 1. **Create the agent class** in `src/agents/<name>.py`:
    - Extend `BaseAgent` or `AnalystAgent`
    - Set `output_type` to your Pydantic model (subclass of `AgentFinding` for analysts)
-   - Implement `analyze(state)` returning your output model
+   - Implement `analyze(state)` returning your output model (a `BaseAgent`), or override `_finalize(finding, messages)` to check or complete the LLM's finding (an `AnalystAgent`)
 
 2. **Create the system prompt** in `src/prompts/system_messages/<name>.md`
 
@@ -115,6 +119,7 @@ To add a new agent to the system:
        Persona description.
      prompt_file: system_messages/my_agent.md
      tools: [search_company_docs, web_search]
+     key_slot: 0   # which API key it tries first
      llm:
        temperature: 0.0
    ```
@@ -126,6 +131,22 @@ To add a new agent to the system:
 5. **Add tests** in `tests/test_agents/test_<name>.py` using the `fake_llm` fixture
 
 6. **No code registration needed** — `build_agent()` instantiates from config automatically
+
+## API Keys per Agent
+
+Each agent has a `key_slot` in `config/agents.yaml`. It tries that key first, then the next ones. Agents in the same stage use different slots, so they do not share one key's rate limit.
+
+| Agent | `key_slot` |
+|-------|-----------|
+| Supervisor | 0 |
+| Technical | 0 |
+| Financial | 1 |
+| Competitor | 2 |
+| Risk | 1 |
+| Validator | 1 |
+| Reporter | 2 |
+
+Slot 0 is `GROQ_API_KEY`, slot 1 is `GROQ_API_KEY_2`, and so on (the same for OpenRouter and Exa). With fewer keys, the slots wrap round. **One key per provider still works.**
 
 ## Agent Output Models
 

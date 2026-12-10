@@ -3,83 +3,83 @@
 Goal: decide if the idea makes economic sense under explicit assumptions.
 
 Responsibilities (proposal §7):
-- Estimate the initial implementation cost.
-- Estimate recurring infrastructure, API, maintenance, and training cost.
+- Estimate initial implementation cost.
+- Estimate recurring infrastructure, API, maintenance, and training costs.
 - Estimate expected savings or revenue.
 - Calculate ROI, payback period, and total cost of ownership.
-- Show which assumptions have the largest effect on the result.
+- Show which assumptions change the result the most.
 
-All important arithmetic must be done by deterministic code, not by the LLM.
-
-Output: a FinancialFinding with cost breakdown, benefit estimate,
-ROI, payback period, assumptions, and evidence.
-
-Inherits from AgentFinding to retain: agent, status, summary, score,
-assumptions, evidence. Adds financial-specific fields for machine-readable
-consumption by the reporter and dashboard.
+The LLM finds the inputs (costs and benefit, in EGP, with sources). The
+numbers built from them (payback, ROI, TCO) always come from
+`compute_financials` in `src/tools/financial_calculator.py`, never from the
+LLM. The same function backs the `calculate_financials` tool, so what the
+agent saw while researching and what the report shows are the same.
 """
 
+from langchain_core.messages import BaseMessage
 from pydantic import BaseModel, Field
 
 from src.agents.analyst import AnalystAgent
-from src.orchestrator.state import AgentFinding, Evidence, FindingStatus
+from src.orchestrator.state import AgentFinding
+from src.tools.financial_calculator import DEFAULT_HORIZON_MONTHS, compute_financials
+from src.utils.post_processing import extract_observed_sources, verify_evidence
 
 
 class CostItem(BaseModel):
     """A single cost item with one-time and recurring components in EGP."""
+
     item: str = Field(description="Name/description of the cost item")
-    one_time_egp: float = Field(
-        default=0, ge=0, description="One-time cost in Egyptian pounds")
-    monthly_egp: float = Field(
-        default=0, ge=0, description="Recurring monthly cost in Egyptian pounds")
+    one_time_egp: float = Field(default=0, ge=0, description="One-time cost in Egyptian pounds")
+    monthly_egp: float = Field(default=0, ge=0, description="Recurring monthly cost in Egyptian pounds")
 
 
 class FinancialFinding(AgentFinding):
-    """Extended finding for financial agent with detailed cost/benefit analysis.
-
-    Inherits from AgentFinding to retain: agent, status, summary, score,
-    assumptions, evidence. Adds financial-specific fields for machine-readable
-    consumption by the reporter and dashboard.
-    """
+    """The Financial agent's finding: cost and benefit inputs, and the numbers computed from them."""
 
     costs: list[CostItem] = Field(
         default_factory=list,
-        description="List of cost items (one-time and recurring) in EGP")
-
+        description="List of cost items (one-time and recurring) in EGP",
+    )
     monthly_benefit_egp: float | None = Field(
         default=None,
         ge=0,
-        description="Expected monthly benefit/savings in Egyptian pounds")
-
+        description="Expected monthly benefit/savings in Egyptian pounds",
+    )
+    horizon_months: int = Field(
+        default=DEFAULT_HORIZON_MONTHS,
+        gt=0,
+        description="Period in months for the total cost of ownership",
+    )
+    # Filled by code from the fields above. Whatever the LLM writes here is replaced.
     payback_months: float | None = Field(
         default=None,
         ge=0,
-        description="Payback period in months (initial net investment / net monthly benefit)")
-
+        description="Computed by code: months until the one-time cost is paid back",
+    )
     roi_percentage: float | None = Field(
         default=None,
+        description="Computed by code: first-year ROI in percent; negative when the idea loses money",
+    )
+    tco_egp: float | None = Field(
+        default=None,
         ge=0,
-        description="Return on investment as a percentage (net profit / total cost * 100)")
+        description="Computed by code: total cost of ownership over horizon_months, in EGP",
+    )
 
-
-def payback_months(finding: FinancialFinding) -> float | None:
-    """Calculate payback period from cost/benefit data (deterministic, no LLM)."""
-    one_time = sum(cost.one_time_egp for cost in finding.costs)
-    monthly_cost = sum(cost.monthly_egp for cost in finding.costs)
-    net_monthly = (finding.monthly_benefit_egp or 0) - monthly_cost
-    return round(one_time / net_monthly, 1) if net_monthly > 0 else None
-
-
-def roi_percentage(finding: FinancialFinding) -> float | None:
-    """Calculate ROI percentage from cost/benefit data (deterministic, no LLM)."""
-    one_time = sum(cost.one_time_egp for cost in finding.costs)
-    monthly_cost = sum(cost.monthly_egp for cost in finding.costs)
-    monthly_benefit = finding.monthly_benefit_egp or 0
-    annual_net = (monthly_benefit - monthly_cost) * 12
-    total_cost = one_time
-    if total_cost > 0:
-        return round(annual_net / total_cost * 100, 1)
-    return None
+    def key_figures(self) -> dict[str, str]:
+        one_time, monthly_cost = _cost_totals(self)
+        figures = {
+            "One-time cost": f"{one_time:,.0f} EGP",
+            "Monthly cost": f"{monthly_cost:,.0f} EGP",
+        }
+        if self.monthly_benefit_egp is not None:
+            figures["Monthly benefit"] = f"{self.monthly_benefit_egp:,.0f} EGP"
+        figures["Payback period"] = f"{self.payback_months} months" if self.payback_months is not None else "does not pay back"
+        if self.roi_percentage is not None:
+            figures["First-year ROI"] = f"{self.roi_percentage}%"
+        if self.tco_egp is not None:
+            figures[f"TCO ({self.horizon_months} months)"] = f"{self.tco_egp:,.0f} EGP"
+        return figures
 
 
 class FinancialAgent(AnalystAgent):
@@ -87,14 +87,28 @@ class FinancialAgent(AnalystAgent):
 
     output_type = FinancialFinding
 
-    def analyze(self, state) -> FinancialFinding:
-        """Run analysis and compute deterministic financial fields in Python."""
-        finding = super().analyze(state)
-        # Compute deterministic fields in Python (avoid LLM math hallucinations)
-        finding = finding.model_copy(
-            update={
-                "payback_months": payback_months(finding),
-                "roi_percentage": roi_percentage(finding),
-            }
-        )
-        return finding
+    def _finalize(self, finding: FinancialFinding, messages: list[BaseMessage]) -> FinancialFinding:
+        finding = super()._finalize(finding, messages)
+        evidence, _ = verify_evidence(finding.evidence, extract_observed_sources(messages))
+        return with_computed_metrics(finding).model_copy(update={"evidence": evidence})
+
+
+def with_computed_metrics(finding: FinancialFinding) -> FinancialFinding:
+    """`finding` with payback, ROI, and TCO recomputed from its costs and benefit."""
+    one_time, monthly_cost = _cost_totals(finding)
+    metrics = compute_financials(one_time, monthly_cost, finding.monthly_benefit_egp or 0, finding.horizon_months)
+    return finding.model_copy(
+        update={
+            "payback_months": metrics.payback_months,
+            "roi_percentage": metrics.roi_percentage,
+            "tco_egp": metrics.tco_egp,
+        }
+    )
+
+
+def _cost_totals(finding: FinancialFinding) -> tuple[float, float]:
+    """Sum of one-time costs and sum of monthly costs."""
+    return (
+        sum(cost.one_time_egp for cost in finding.costs),
+        sum(cost.monthly_egp for cost in finding.costs),
+    )

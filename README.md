@@ -1,3 +1,13 @@
+---
+title: Feasibility Analyzer
+emoji: 📊
+colorFrom: blue
+colorTo: indigo
+sdk: docker
+app_port: 7860
+pinned: false
+---
+
 # Business Feasibility & Impact Analysis — Multi-Agent System
 
 A team of AI agents that checks whether a new **e-commerce business idea** is
@@ -15,13 +25,13 @@ writer turns it into a report with a clear recommendation.
 conclusion must show its evidence and its assumptions, so people can check it.
 
 This is a training project. The full proposal is in
-`Business_Feasibility_Impact_Analysis_Proposal_v2.pdf`.
+[docs/Business_Feasibility_Impact_Analysis_Proposal_v2.pdf](docs/Business_Feasibility_Impact_Analysis_Proposal_v2.pdf).
 
 ---
 
 ## Project status
 
-**The shared base is ready. The four analysts run; the validator and reporter are stubs.**
+**All seven agents are built, and the whole workflow runs from start to end.**
 
 | Part | Status |
 |---|---|
@@ -31,16 +41,17 @@ This is a training project. The full proposal is in
 | RAG layer: company knowledge base in Qdrant + search tool | ✅ Ready |
 | HTTP API | ✅ Ready |
 | Live dashboard (`frontend/`) | ✅ Ready: start runs, watch every agent live, reopen past runs |
-| Technical, Financial, Competitor, Risk agents | ✅ Run the shared analyst loop (tools + finding). Owners tune prompts and output fields. |
-| Validator, Reporter agents | 🚧 Stubs: one per team member |
+| Technical, Financial, Competitor, Risk agents | ✅ Run the shared analyst loop (tools + finding) |
+| Validator agent (checks findings, sends work back) | ✅ Ready |
+| Reporter agent (report + weighted overall score) | ✅ Ready |
 | Web search tool (Exa) | ✅ Ready |
+| Financial calculator tool (payback, ROI, TCO) | ✅ Ready |
+| API key pools (several keys per provider) | ✅ Ready |
+| Deploy to Hugging Face Spaces (Docker) | ✅ Ready |
 
 The four analysts share one work loop (`src/agents/analyst.py`): read the
 idea, the supervisor's brief, the other agents' findings and the reviewer's
-feedback, call tools up to 5 times, then return a finding with evidence.
-Until the validator and reporter are built, the validator approves
-everything and the reporter lists the findings. So the whole workflow
-already runs from start to end.
+feedback, call tools in up to 5 rounds, then return a finding with evidence.
 
 ---
 
@@ -52,7 +63,7 @@ flowchart LR
     supervisor --> technical & financial & competitor
     technical & financial & competitor --> risk
     risk --> validator
-    validator -- "needs revision" --> technical & financial & competitor & risk
+    validator -. "needs revision (earliest stage with a flagged agent)" .-> technical & financial & competitor & risk
     validator -- approved --> reporter
     reporter --> report([Feasibility report])
 ```
@@ -61,8 +72,12 @@ flowchart LR
 2. **Technical**, **Financial**, and **Competitor** agents work at the same time.
 3. **Risk** agent uses their findings to build a risk register.
 4. **Validator** checks the evidence, numbers, and assumptions. It can send
-   work back to specific agents (at most `max_revisions` times).
-5. **Reporter** writes the final report.
+   work back to specific agents. The workflow then re-runs the **earliest
+   stage that has a flagged agent**, and the later stages follow. This
+   happens at most `max_revisions` times (2).
+5. **Reporter** writes the final report. Code adds the weighted overall
+   score (0-10) and a "Key numbers" section, so these numbers never pass
+   through the LLM.
 
 ### The agents
 
@@ -70,7 +85,7 @@ flowchart LR
 |---|---|---|
 | Supervisor | Understands the idea and briefs every agent | `src/agents/supervisor.py` |
 | Technical | Can we build it with our systems, data, and APIs? | `src/agents/technical.py` |
-| Financial | Cost, savings, ROI, payback period | `src/agents/financial.py` |
+| Financial | Cost, savings, ROI, payback period, total cost of ownership | `src/agents/financial.py` |
 | Competitor | Who already offers this, at what price, how we can stand out | `src/agents/competitor.py` |
 | Risk | Risks scored by probability × impact, with mitigations | `src/agents/risk.py` |
 | Validator | Checks evidence, contradictions, calculations, assumptions | `src/agents/validator.py` |
@@ -103,14 +118,15 @@ its file.
 |---|---|
 | Language | Python 3.11+ |
 | Agents and workflow | LangChain + LangGraph |
-| LLM | Groq (default model `openai/gpt-oss-120b`). You can switch it in `.env`. |
+| LLM | Groq (default model `openai/gpt-oss-120b`). The Technical, Risk, Validator and Reporter agents use OpenRouter (`nvidia/nemotron-3.5-super-vl:free`), because their requests are too big for Groq's free tier. You can switch them in `.env` and `config/agents.yaml`. |
 | Vector store | Qdrant in local mode: a folder on disk, no Docker needed |
 | Embeddings | Sentence Transformers `all-MiniLM-L6-v2`, runs locally |
 | Document parsing | Markdown/text, PDF (PyMuPDF), Word (python-docx) |
 | API | FastAPI + Uvicorn; live events as Server-Sent Events |
 | Run history | SQLite file (`.runs/runs.sqlite`), no server needed |
 | Dashboard | React + TypeScript + Vite, React Flow for the graph, Tailwind |
-| Tests | pytest |
+| Tests | pytest, Vitest (dashboard) |
+| Deploy | Docker image on Hugging Face Spaces |
 
 ---
 
@@ -120,13 +136,17 @@ its file.
 .
 ├── .env.example              # Template for your local settings and API keys
 ├── pyproject.toml            # Dependencies and tool settings
+├── Dockerfile                # One image: API + built dashboard, port 7860
+├── .github/workflows/
+│   └── deploy-space.yml      # Pushes main to the Hugging Face Space
 ├── config/
 │   ├── agents.yaml           # Every agent: role, goal, prompt, tools, LLM settings
-│   ├── tasks.yaml            # Workflow stages, revision limit, task for each agent
+│   ├── tasks.yaml            # Workflow stages, revision limit, scoring weights, tasks
 │   ├── models.py             # Typed shape of the two YAML files, checked at load
-│   └── settings.py           # Reads .env and the YAML files
+│   └── settings.py           # Reads .env and the YAML files; API key names per provider
 ├── data/
 │   └── knowledge_base/       # Synthetic company documents used by RAG
+├── docs/                     # Developer docs and the project proposal (PDF)
 ├── src/
 │   ├── agents/
 │   │   ├── base.py           # BaseAgent contract + build_agent factory
@@ -139,11 +159,13 @@ its file.
 │   │   ├── base.py           # Tool registry and @register_tool
 │   │   ├── db_tool.py        # search_company_docs (RAG search)
 │   │   ├── web_search.py     # web_search (Exa web search)
-│   │   └── code_runner.py    # Placeholder: not decided yet
+│   │   ├── financial_calculator.py  # calculate_financials: payback, ROI, TCO
+│   │   └── code_runner.py    # Empty placeholder: not decided yet
 │   ├── orchestrator/
 │   │   ├── state.py          # Shared state and data models
 │   │   ├── graph.py          # Builds the LangGraph workflow from tasks.yaml
 │   │   ├── router.py         # Revise or move on after the validator
+│   │   ├── scoring.py        # Weighted overall score (0-10)
 │   │   └── events.py         # Live events agents emit for the dashboard
 │   ├── runs/
 │   │   ├── service.py        # The one place that runs the graph
@@ -159,6 +181,8 @@ its file.
 │   └── utils/
 │       ├── logger.py         # Logs and per-agent timing
 │       ├── guardrails.py     # Checks what agents return
+│       ├── errors.py         # Sorts errors (rate limit, auth, ...) and retry rules
+│       ├── key_pool.py       # Which API key each agent tries first, and next
 │       └── llm.py            # Creates chat models; structured output
 ├── api/
 │   ├── app.py                # Puts the routers together; serves the dashboard
@@ -173,7 +197,7 @@ its file.
 │       ├── components/       # Graph, timeline, agent panel, live log, report
 │       └── pages/            # Home (new run + history) and the run view
 └── tests/
-    ├── conftest.py           # Fake LLM and in-memory Qdrant
+    ├── conftest.py           # Fake LLM, in-memory Qdrant, fake API keys
     ├── test_agents/
     ├── test_tools/
     └── test_workflow.py      # Full workflow and API tests
@@ -204,9 +228,16 @@ cp .env.example .env
 Open `.env` and set `GROQ_API_KEY`. You can create a free key at
 <https://console.groq.com/keys>.
 
+Set `OPENROUTER_API_KEY` for the Technical, Risk, Validator and Reporter agents. You can create a free key
+at <https://openrouter.ai/keys>. Without it, those agents return a
+failed finding and the rest of the run goes on.
+
 Then set `EXA_API_KEY` for the `web_search` tool. You can create a free key
 at <https://dashboard.exa.ai>. Without it, everything else works, but a web
 search fails with a message that asks for the key.
+
+**One key per provider is enough.** To spread the rate limits, see
+[Key pools](#key-pools).
 
 ### 3. Load the company knowledge base
 
@@ -247,8 +278,9 @@ pytest
 cd frontend && npm test
 ```
 
-The Python tests use a fake LLM, an in-memory Qdrant, and a temporary run
-history, so they need no API key and no internet.
+The 134 Python tests use a fake LLM, an in-memory Qdrant, a temporary run
+history, and one fake key per provider, so they need no API key and no
+internet. See [docs/testing.md](docs/testing.md).
 
 ### 6. Open the dashboard
 
@@ -280,9 +312,10 @@ the TypeScript types match the Python models.
 | Agent panel | Click an agent: its live activity (each LLM call, search, and result), its brief, and its output with evidence links |
 | Live log | Every event, filterable by agent |
 
-> **Groq's free tier allows 8,000 tokens per minute.** Three analysts work
-> in parallel, so runs often fail with "429 rate limit". The dashboard shows
-> which agent hit it. A paid Groq tier or another provider in `.env` fixes it.
+> **Groq's free tier allows 8,000 tokens per minute per key.** Three analysts
+> work in parallel, so one key often hits "429 rate limit". The agents then
+> wait and retry. Extra keys ([Key pools](#key-pools)) fix it; so do a paid
+> Groq tier or another provider in `.env`.
 
 ---
 
@@ -293,14 +326,17 @@ the TypeScript types match the Python models.
 | Variable | What it does |
 |---|---|
 | `LLM_PROVIDER`, `LLM_MODEL` | Which chat model all agents use. Any provider supported by LangChain `init_chat_model` works; install its package too. |
-| `GROQ_API_KEY` | Key for Groq. Other providers use their own key variable. |
-| `EXA_API_KEY` | Key for Exa, used by the `web_search` tool. |
+| `GROQ_API_KEY` | Key 1 for Groq. Other providers use their own key variable. |
+| `OPENROUTER_API_KEY` | Key 1 for OpenRouter, used by the Technical, Risk, Validator and Reporter agents. |
+| `EXA_API_KEY` | Key 1 for Exa, used by the `web_search` tool. |
+| `GROQ_API_KEY_2`, `_3`, ... | Optional extra keys. The same `_2`, `_3` names work for `OPENROUTER_API_KEY` and `EXA_API_KEY`. See [Key pools](#key-pools). |
 | `EMBEDDING_MODEL` | Sentence Transformers model for the knowledge base. |
 | `QDRANT_URL` | Empty = local mode. Set it to use a Qdrant server. |
 | `QDRANT_PATH` | Folder for local mode. |
 | `QDRANT_COLLECTION` | Collection name for the company documents. |
 | `KNOWLEDGE_BASE_DIR` | Folder that the ingest command reads. |
 | `RUNS_DB_PATH` | SQLite file for the run history. A file, not a server. |
+| `MAX_CONCURRENT_RUNS` | How many analyses may run at once (default `1`). A new run above the limit gets HTTP 429. |
 | `LOG_LEVEL` | `INFO` shows when each agent starts and how long it took. |
 
 Both YAML files are loaded into typed models (`config/models.py`). A
@@ -310,16 +346,125 @@ start-up with a clear message, not in the middle of a run.
 ### `config/agents.yaml`
 
 One entry per agent: `class_path`, `role`, `goal`, `backstory`,
-`prompt_file`, `tools`, and optional `llm` settings (`temperature`, or a
-different `model` / `provider` for this agent only).
+`prompt_file`, `tools`, `key_slot` (which API key it tries first), and
+optional `llm` settings (`temperature`, or a different `model` / `provider`
+for this agent only).
 
 ### `config/tasks.yaml`
 
 - `workflow.stages`: the order of the work. Agents in the same stage run in
   parallel.
 - `workflow.review`: which agent can send work back, and `max_revisions`.
+- `scoring.weights`: how much each analyst's score counts in the overall
+  score (technical 0.30, financial 0.25, risk 0.15, competitor 0.10). Only
+  finished analysts with a score count, and their weights are scaled to add
+  up to 1.
 - `tasks`: what each agent is asked to do and what it should return. The
   supervisor reads these when it writes the briefs.
+
+---
+
+## Key pools
+
+Each provider can have several API keys. Key 1 is the plain name
+(`GROQ_API_KEY`, `OPENROUTER_API_KEY`, `EXA_API_KEY`). Extra keys add `_2`,
+`_3`, and so on (`GROQ_API_KEY_2`, `GROQ_API_KEY_3`).
+
+Think of checkout lanes in a shop. Every agent has its own lane. When its
+lane is blocked, it moves to the next free one.
+
+- Each agent has a `key_slot` in `config/agents.yaml`: supervisor 0,
+  technical 0, financial 1, competitor 2, risk 0, validator 1, reporter 2.
+  Slot 0 is key 1, slot 1 is key 2, and so on.
+- An agent tries its own key first, then the next ones. With fewer keys
+  than slots, the slots wrap round.
+- The LLM moves to the next key on 401, 402, 403, or 429. When every key
+  fails, the agent waits and tries all keys again.
+- `web_search` uses the same slot as the agent that calls it.
+- The scan stops at the first missing number. With `_2` and `_4` but no
+  `_3`, the `_4` key is not used.
+
+**One key per provider still works.** Extra keys only spread the rate
+limits, so the three parallel analysts do not share one key.
+
+Code: `src/utils/key_pool.py`, `PROVIDER_KEY_ENV` and `api_keys()` in
+`config/settings.py`, `get_chat_model` in `src/utils/llm.py`.
+
+---
+
+## Deploy (Hugging Face Spaces)
+
+The `Dockerfile` builds one image with the API and the built dashboard. It
+installs CPU-only torch, builds the knowledge base into the image, and runs
+one Uvicorn worker on port 7860. The front matter at the top of this README
+is the Space's settings.
+
+1. **Create the Space.** On Hugging Face, create a new Space. Choose the
+   **Docker** SDK and the free **CPU basic** hardware.
+2. **Add the key secrets to the Space.** In the Space settings, add
+   `GROQ_API_KEY`, `OPENROUTER_API_KEY`, and `EXA_API_KEY` as secrets. Add
+   `_2`, `_3` keys too if you have them.
+3. **Connect GitHub.** In the GitHub repository settings, add the secret
+   `HF_TOKEN` (a Hugging Face token with write access) and the variable
+   `HF_SPACE` (the Space as `owner/space-name`).
+4. **Push `main`.** The workflow `.github/workflows/deploy-space.yml` pushes
+   the code to the Space, without PDF files. The Space then builds the
+   image. Without `HF_SPACE`, the workflow is skipped.
+
+Test the image on your own machine first:
+
+```bash
+docker build -t feasibility . && docker run -p 7860:7860 --env-file .env feasibility
+```
+
+Then open <http://127.0.0.1:7860>.
+
+**Known limits**
+
+- **The run history resets** when the Space restarts or redeploys. The
+  SQLite file lives inside the container.
+- A free Space **goes to sleep after 48 hours** without visitors. The next
+  visit wakes it up, which takes a while.
+- To keep the history, add persistent storage to the Space (a paid option)
+  and set the Space variable `RUNS_DB_PATH=/data/runs.sqlite`.
+- `MAX_CONCURRENT_RUNS` (default 1) stops visitors from starting many runs
+  that share your keys.
+
+---
+
+## Differences from the proposal
+
+The proposal is in
+[docs/Business_Feasibility_Impact_Analysis_Proposal_v2.pdf](docs/Business_Feasibility_Impact_Analysis_Proposal_v2.pdf).
+**Some parts were left out, and some tools were changed on purpose.**
+
+| Topic | Proposal | This project |
+|---|---|---|
+| Scenario analysis | Test how budget, adoption, or cost changes affect the result | Not built |
+| Human review | Human-in-the-loop review of the report | Not built. People read the report; the validator is the only review step inside the workflow. |
+| Browser automation | Playwright for the Competitor agent | Not used. `web_search` (Exa) covers public web facts. |
+| Code runner tool | Not in the proposal (from the agreed project structure) | `src/tools/code_runner.py` is an empty placeholder |
+| Dashboard | Streamlit | React + TypeScript (`frontend/`) |
+| Vector store | Chroma | Qdrant (local mode) |
+| LLM | Open-source local model via Ollama | Groq and OpenRouter (hosted, free tiers) |
+| Overall score weights | 30% technical, 25% financial, 20% operational/impact, 15% risk, 10% competitive | No operational agent, so its 20% is left out. The other four weights are scaled to add up to 1. |
+
+---
+
+## Documentation
+
+| Doc | What it covers |
+|---|---|
+| [docs/onboarding.md](docs/onboarding.md) | Setup, everyday commands, troubleshooting |
+| [docs/architecture.md](docs/architecture.md) | Components, patterns, state, dependencies |
+| [docs/flow.md](docs/flow.md) | Step by step: from the request to the report |
+| [docs/sequence-diagrams.md](docs/sequence-diagrams.md) | Sequence diagrams of a run and of key failover |
+| [docs/agents.md](docs/agents.md) | Every agent: role, output, tools, key slot |
+| [docs/building_an_agent.md](docs/building_an_agent.md) | How to work on one agent |
+| [docs/extension-guide.md](docs/extension-guide.md) | Add an agent, a provider key, or a scoring weight |
+| [docs/financial-calculation-methodology.md](docs/financial-calculation-methodology.md) | Payback, ROI, and TCO formulas |
+| [docs/testing.md](docs/testing.md) | How the tests stay offline, and what they cover |
+| [docs/research/web_search_selection.md](docs/research/web_search_selection.md) | Why web search uses Exa |
 
 ---
 
@@ -353,7 +498,9 @@ the team first, because every agent depends on it.
 
 1. **Write the logic in `analyze()`** in your file in `src/agents/`. It gets
    the shared `state` and must return your output model.
-   Analysts return an `AgentFinding`.
+   Analysts return an `AgentFinding`. An analyst that uses the shared loop
+   overrides `_finalize(finding, messages)` instead, to check or complete
+   the LLM's finding with code.
 
    ```python
    from src.agents.base import BaseAgent
@@ -407,6 +554,9 @@ Then import the module in `src/tools/__init__.py`, and add `my_tool` to the
 
 ## Open tasks
 
-- **Specialist agents:** Technical, Financial, Competitor, Risk, Validator,
-  and Reporter. One owner each. Start with
+- **Not built yet:** scenario analysis, human-in-the-loop review, and the
+  code runner tool. See [Differences from the proposal](#differences-from-the-proposal).
+- **Run history on the Space** resets on restart unless persistent storage
+  is added. See [Deploy](#deploy-hugging-face-spaces).
+- To work on an agent, start with
   [docs/building_an_agent.md](docs/building_an_agent.md).
