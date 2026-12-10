@@ -9,6 +9,7 @@ workflow:
   # Agents run stage by stage. Agents in the same stage run in parallel.
   stages:
     - [technical, financial, competitor]
+    - [financial_agent_cl1]
     - [risk]
     - [validator]
     - [reporter]
@@ -70,6 +71,15 @@ tasks:
     expected_output: >
       Approval decision, list of issues, and the agents that must revise
       their work.
+
+  financial_agent_cl1:
+    description: >-
+      Estimate initial cost, recurring monthly cost, expected monthly
+      savings or revenue, ROI, and payback period. Show which assumptions
+      move the result most.
+    expected_output: >-
+      Initial cost, recurring cost, expected savings, ROI, payback period,
+      assumptions, evidence, and a financial feasibility score (0-10).
 
   reporter:
     description: >
