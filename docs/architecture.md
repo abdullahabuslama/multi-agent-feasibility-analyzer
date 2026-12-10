@@ -238,8 +238,7 @@ api/routes/*           → api.dependencies, api.schemas, src.orchestrator.state
 | `langchain-openrouter` | OpenRouter LLM provider | src/utils/llm.py (via init_chat_model) |
 | `langchain-qdrant` | Qdrant vector store integration | src/memory/long_term.py |
 | `qdrant-client` | Qdrant client | src/memory/long_term.py |
-| `langchain-huggingface` | HuggingFace embeddings | src/memory/long_term.py |
-| `sentence-transformers` | Embedding model | src/memory/long_term.py |
+| `fastembed` | Embedding model (ONNX, no PyTorch) | src/memory/embeddings.py |
 | `langchain-text-splitters` | Document chunking | src/memory/ingest.py |
 | `pymupdf` | PDF parsing | src/memory/ingest.py |
 | `python-docx` | Word document parsing | src/memory/ingest.py |
@@ -262,7 +261,7 @@ api/routes/*           → api.dependencies, api.schemas, src.orchestrator.state
 ### Dependency notes
 
 - `langchain-openrouter` is needed because the Technical, Risk, Validator and Reporter agents use an OpenRouter model. Without it, those agents fail with an `AUTH_OR_CONFIG` error.
-- `sentence-transformers` runs the embedding model locally. It pulls in `torch`, which is the largest install. The Dockerfile installs the CPU-only build of torch first to keep the image small.
+- `fastembed` runs the embedding model locally with ONNX Runtime. It replaced `sentence-transformers` + PyTorch, so the app fits in 512 MB of memory.
 
 ---
 
@@ -276,7 +275,7 @@ api/routes/*           → api.dependencies, api.schemas, src.orchestrator.state
 | **Qdrant** | Vector database (local or remote) | `src/memory/long_term.py` | RAG over NileCart company documents |
 | **SQLite** | Run history persistence | `src/runs/store.py` | Store runs, events, results |
 | **React Dashboard** | Frontend UI | `frontend/` | Visualize runs, agent activity, reports |
-| **Hugging Face Spaces** | Hosting (Docker) | `Dockerfile`, `.github/workflows/deploy-space.yml` | Runs the API and dashboard in one container on port 7860 |
+| **Render** | Hosting (Docker, free plan) | `Dockerfile`, `render.yaml` | Runs the API and dashboard in one container on the port Render gives |
 
 ---
 

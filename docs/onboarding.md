@@ -47,7 +47,7 @@ This system automates a multi-disciplinary feasibility review using AI agents, p
 | Agents & workflow | LangChain + LangGraph | langchain>=1.4, langgraph>=1.2 |
 | LLM | Groq (default `openai/gpt-oss-120b`); OpenRouter for the Technical, Risk, Validator and Reporter agents (`nvidia/nemotron-3.5-super-vl:free`) | langchain-groq, langchain-openrouter |
 | Vector store | Qdrant (local mode) | qdrant-client>=1.20 |
-| Embeddings | Sentence Transformers `all-MiniLM-L6-v2` | langchain-huggingface |
+| Embeddings | `all-MiniLM-L6-v2` with FastEmbed (ONNX) | fastembed |
 | Document parsing | Markdown/text, PDF (PyMuPDF), Word (python-docx) | pymupdf, python-docx |
 | Web search | Exa API | exa-py>=2.27 |
 | API | FastAPI + Uvicorn | fastapi>=0.162, uvicorn>=0.54 |
@@ -55,7 +55,7 @@ This system automates a multi-disciplinary feasibility review using AI agents, p
 | Run history | SQLite file | Python built-in sqlite3 |
 | Dashboard | React + TypeScript + Vite, React Flow, Tailwind | npm |
 | Tests | pytest | pytest>=9.1 |
-| Deploy | Docker image on Hugging Face Spaces | `Dockerfile`, `.github/workflows/deploy-space.yml` |
+| Deploy | Docker image on Render (free plan) | `Dockerfile`, `render.yaml` |
 
 ---
 
@@ -65,9 +65,8 @@ This system automates a multi-disciplinary feasibility review using AI agents, p
 multi-agent-feasibility-analyzer/
 ├── .env.example                  # Template for local settings and API keys
 ├── pyproject.toml                # Dependencies and tool settings
-├── Dockerfile                    # One image: API + built dashboard, port 7860
-├── .github/workflows/
-│   └── deploy-space.yml          # Pushes main to the Hugging Face Space
+├── Dockerfile                    # One image: API + built dashboard
+├── render.yaml                   # Render Blueprint: the free web service
 ├── README.md                     # Project overview and getting started
 ├── config/
 │   ├── agents.yaml               # Per-agent declaration (role, goal, prompt, tools, LLM overrides)
@@ -427,7 +426,7 @@ If you need to modify `base.py`, `graph.py`, `state.py`, or `blackboard.py`, agr
 
 | Branch | Purpose |
 |--------|---------|
-| `main` | Production-ready code. A push to `main` deploys to the Hugging Face Space. |
+| `main` | Production-ready code. A push to `main` redeploys the Render service. |
 | `feature/<name>` or `feat/<name>` | One branch per feature or agent |
 
 ### Creating a Feature Branch

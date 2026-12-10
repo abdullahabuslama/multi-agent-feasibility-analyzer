@@ -1,13 +1,3 @@
----
-title: Feasibility Analyzer
-emoji: 📊
-colorFrom: blue
-colorTo: indigo
-sdk: docker
-app_port: 7860
-pinned: false
----
-
 # Business Feasibility & Impact Analysis — Multi-Agent System
 
 A team of AI agents that checks whether a new **e-commerce business idea** is
@@ -47,7 +37,7 @@ This is a training project. The full proposal is in
 | Web search tool (Exa) | ✅ Ready |
 | Financial calculator tool (payback, ROI, TCO) | ✅ Ready |
 | API key pools (several keys per provider) | ✅ Ready |
-| Deploy to Hugging Face Spaces (Docker) | ✅ Ready |
+| Deploy to Render (Docker, free plan) | ✅ Ready |
 
 The four analysts share one work loop (`src/agents/analyst.py`): read the
 idea, the supervisor's brief, the other agents' findings and the reviewer's
@@ -120,13 +110,13 @@ its file.
 | Agents and workflow | LangChain + LangGraph |
 | LLM | Groq (default model `openai/gpt-oss-120b`). The Technical, Risk, Validator and Reporter agents use OpenRouter (`nvidia/nemotron-3.5-super-vl:free`), because their requests are too big for Groq's free tier. You can switch them in `.env` and `config/agents.yaml`. |
 | Vector store | Qdrant in local mode: a folder on disk, no Docker needed |
-| Embeddings | Sentence Transformers `all-MiniLM-L6-v2`, runs locally |
+| Embeddings | `all-MiniLM-L6-v2` run locally with FastEmbed (ONNX, no PyTorch) |
 | Document parsing | Markdown/text, PDF (PyMuPDF), Word (python-docx) |
 | API | FastAPI + Uvicorn; live events as Server-Sent Events |
 | Run history | SQLite file (`.runs/runs.sqlite`), no server needed |
 | Dashboard | React + TypeScript + Vite, React Flow for the graph, Tailwind |
 | Tests | pytest, Vitest (dashboard) |
-| Deploy | Docker image on Hugging Face Spaces |
+| Deploy | Docker image on Render (`render.yaml`) |
 
 ---
 
@@ -136,9 +126,8 @@ its file.
 .
 ├── .env.example              # Template for your local settings and API keys
 ├── pyproject.toml            # Dependencies and tool settings
-├── Dockerfile                # One image: API + built dashboard, port 7860
-├── .github/workflows/
-│   └── deploy-space.yml      # Pushes main to the Hugging Face Space
+├── Dockerfile                # One image: API + built dashboard
+├── render.yaml               # Render Blueprint: the free web service
 ├── config/
 │   ├── agents.yaml           # Every agent: role, goal, prompt, tools, LLM settings
 │   ├── tasks.yaml            # Workflow stages, revision limit, scoring weights, tasks
@@ -330,7 +319,7 @@ the TypeScript types match the Python models.
 | `OPENROUTER_API_KEY` | Key 1 for OpenRouter, used by the Technical, Risk, Validator and Reporter agents. |
 | `EXA_API_KEY` | Key 1 for Exa, used by the `web_search` tool. |
 | `GROQ_API_KEY_2`, `_3`, ... | Optional extra keys. The same `_2`, `_3` names work for `OPENROUTER_API_KEY` and `EXA_API_KEY`. See [Key pools](#key-pools). |
-| `EMBEDDING_MODEL` | Sentence Transformers model for the knowledge base. |
+| `EMBEDDING_MODEL` | Embedding model for the knowledge base (any model FastEmbed supports). |
 | `QDRANT_URL` | Empty = local mode. Set it to use a Qdrant server. |
 | `QDRANT_PATH` | Folder for local mode. |
 | `QDRANT_COLLECTION` | Collection name for the company documents. |
@@ -392,24 +381,25 @@ Code: `src/utils/key_pool.py`, `PROVIDER_KEY_ENV` and `api_keys()` in
 
 ---
 
-## Deploy (Hugging Face Spaces)
+## Deploy (Render, free)
 
 The `Dockerfile` builds one image with the API and the built dashboard. It
-installs CPU-only torch, builds the knowledge base into the image, and runs
-one Uvicorn worker on port 7860. The front matter at the top of this README
-is the Space's settings.
+builds the knowledge base into the image and runs one Uvicorn worker on the
+port the host gives in `PORT`. **The app needs about 150 to 300 MB of
+memory**, so it fits Render's free plan (512 MB). Embeddings use FastEmbed
+(ONNX), not PyTorch, which keeps it small.
 
-1. **Create the Space.** On Hugging Face, create a new Space. Choose the
-   **Docker** SDK and the free **CPU basic** hardware.
-2. **Add the key secrets to the Space.** In the Space settings, add
-   `GROQ_API_KEY`, `OPENROUTER_API_KEY`, and `EXA_API_KEY` as secrets. Add
-   `_2`, `_3` keys too if you have them.
-3. **Connect GitHub.** In the GitHub repository settings, add the secret
-   `HF_TOKEN` (a Hugging Face token with write access) and the variable
-   `HF_SPACE` (the Space as `owner/space-name`).
-4. **Push `main`.** The workflow `.github/workflows/deploy-space.yml` pushes
-   the code to the Space, without PDF files. The Space then builds the
-   image. Without `HF_SPACE`, the workflow is skipped.
+`render.yaml` is a Render Blueprint: it describes the service, so you only
+connect the repository and type in the keys.
+
+1. **Sign up** at <https://render.com> with your GitHub account.
+2. **New → Blueprint**, then pick this repository. Render reads `render.yaml`.
+3. **Type in the keys** it asks for: `GROQ_API_KEY`, `OPENROUTER_API_KEY`,
+   `EXA_API_KEY`, and the `_2`, `_3` extras (leave an extra empty if you do
+   not have it).
+4. **Apply.** Render builds the image and gives you a URL like
+   `https://feasibility-analyzer.onrender.com`. Every push to `main`
+   redeploys.
 
 Test the image on your own machine first:
 
@@ -419,14 +409,14 @@ docker build -t feasibility . && docker run -p 7860:7860 --env-file .env feasibi
 
 Then open <http://127.0.0.1:7860>.
 
-**Known limits**
+**Known limits of the free plan**
 
-- **The run history resets** when the Space restarts or redeploys. The
-  SQLite file lives inside the container.
-- A free Space **goes to sleep after 48 hours** without visitors. The next
-  visit wakes it up, which takes a while.
-- To keep the history, add persistent storage to the Space (a paid option)
-  and set the Space variable `RUNS_DB_PATH=/data/runs.sqlite`.
+- **It sleeps after 15 minutes** without visitors. The next visit wakes it
+  up, which takes about a minute.
+- **The run history resets** on every restart or redeploy. The SQLite file
+  lives inside the container. A paid disk and `RUNS_DB_PATH` on it keep it.
+- **A sleeping service stops a running analysis.** Keep the run page open
+  until the report appears.
 - `MAX_CONCURRENT_RUNS` (default 1) stops visitors from starting many runs
   that share your keys.
 
@@ -556,7 +546,7 @@ Then import the module in `src/tools/__init__.py`, and add `my_tool` to the
 
 - **Not built yet:** scenario analysis, human-in-the-loop review, and the
   code runner tool. See [Differences from the proposal](#differences-from-the-proposal).
-- **Run history on the Space** resets on restart unless persistent storage
-  is added. See [Deploy](#deploy-hugging-face-spaces).
+- **Run history on Render** resets on restart unless a paid disk is added.
+  See [Deploy](#deploy-render-free).
 - To work on an agent, start with
   [docs/building_an_agent.md](docs/building_an_agent.md).
