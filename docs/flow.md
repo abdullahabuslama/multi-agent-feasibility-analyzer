@@ -22,7 +22,7 @@ This document describes the complete execution flow of the Multi-Agent Feasibili
 │         │                                                   │
 │         ▼                                                   │
 │  Server listening on http://127.0.0.1:8000                  │
-│  (port 7860 in the Docker image)                            │
+│  (port from PORT in the Docker image)                            │
 └─────────────────────────────────────────────────────────────┘
 ```
 

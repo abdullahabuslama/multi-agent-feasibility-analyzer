@@ -44,6 +44,11 @@ MAX_RETRIES = 6
 # `invoke_with_provider_retry` waits (respecting Retry-After) and tries again.
 POOLED_KEY_RETRIES = 0
 
+# The longest wait a retry may ask for. Per-minute limits ask for seconds;
+# Groq's daily token limit asks for half an hour or more, which no visitor
+# will wait for.
+MAX_RETRY_WAIT_SECONDS = 90
+
 # "json_schema" makes the provider return JSON that matches the model, and
 # nothing else. The default way ("function_calling") lets the model answer
 # in plain text instead: Groq's gpt-oss did exactly that after a long
@@ -144,6 +149,14 @@ def invoke_with_provider_retry(fn: Callable[..., T], *args: Any, **kwargs: Any) 
                     cause=error,
                 ) from error
             delay = compute_backoff(attempt, info.base_delay, extract_retry_after(error))
+            if delay > MAX_RETRY_WAIT_SECONDS:
+                # A long wait means a daily limit, not a per-minute one. Waiting
+                # would freeze the run, so the agent fails now and the run goes on.
+                raise ProviderRetryExhaustedError(
+                    f"Provider asked to wait {delay:.0f}s (limit {MAX_RETRY_WAIT_SECONDS}s): {error}",
+                    category=info.category,
+                    cause=error,
+                ) from error
             logger.warning("Transient provider error (%s); retrying in %.2fs: %s", info.category, delay, error)
             time.sleep(delay)
             attempt += 1

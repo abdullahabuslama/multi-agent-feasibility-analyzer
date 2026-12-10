@@ -158,3 +158,15 @@ def test_publish_node_events_emits_agent_failed_on_failed_finding(monkeypatch: p
     assert update["findings"]["financial"].status == FindingStatus.FAILED
     assert EventKind.AGENT_FAILED in emitted
     assert EventKind.AGENT_FINISHED not in emitted
+
+
+def test_a_daily_limit_wait_fails_at_once_instead_of_freezing(monkeypatch: pytest.MonkeyPatch) -> None:
+    sleeps: list[float] = []
+    monkeypatch.setattr("src.utils.llm.time.sleep", sleeps.append)
+
+    def daily_limit() -> str:
+        raise RuntimeError("Error code: 429 - rate limit. Please try again in 2117.13s.")
+
+    with pytest.raises(ProviderRetryExhaustedError, match="asked to wait"):
+        invoke_with_provider_retry(daily_limit)
+    assert sleeps == []
