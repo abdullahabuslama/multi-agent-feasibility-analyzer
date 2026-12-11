@@ -25,6 +25,7 @@ from src.utils.errors import (
     classify_error,
     compute_backoff,
     extract_retry_after,
+    http_status,
 )
 from src.utils.key_pool import FAILOVER_ERRORS, keys_in_failover_order
 from src.utils.logger import get_logger
@@ -129,15 +130,38 @@ class FailoverChain(RunnableWithFallbacks):
                         len(runnables),
                         classify_error(error).category,
                     )
-        raise _error_worth_retrying(errors)
+        if len(errors) == 1:
+            raise errors[0]
+        raise AllOptionsFailedError(_error_worth_retrying(errors), tried=len(errors))
+
+
+class AllOptionsFailedError(Exception):
+    """Every model/key option of a FailoverChain failed.
+
+    It looks like the one error worth acting on (same HTTP status, same
+    "try again in" text), so the retry rules treat it the same way. The
+    message also says how many options were tried, so a failed agent shows
+    that the fallbacks ran.
+    """
+
+    def __init__(self, chosen: BaseException, tried: int) -> None:
+        super().__init__(f"All {tried} model/key options failed. The soonest to recover: {chosen}")
+        self.status_code = http_status(chosen)
+        self.response = getattr(chosen, "response", None)
+        self.__cause__ = chosen
 
 
 def _error_worth_retrying(errors: list[BaseException]) -> BaseException:
-    """A rate-limit error if there is one (waiting helps), else the first error."""
-    return next(
-        (error for error in errors if classify_error(error).category == ErrorCategory.RATE_LIMIT),
-        errors[0],
-    )
+    """The rate-limit error with the shortest wait (waiting helps), else the first error.
+
+    The shortest wait matters: one model may be out for the day ("try again
+    in 26m") while another only hit its per-minute limit ("try again in 7s").
+    Reporting the long wait would make the agent give up for nothing.
+    """
+    rate_limited = [error for error in errors if classify_error(error).category == ErrorCategory.RATE_LIMIT]
+    if not rate_limited:
+        return errors[0]
+    return min(rate_limited, key=lambda error: extract_retry_after(error) or 0.0)
 
 
 def invoke_with_provider_retry(fn: Callable[..., T], *args: Any, **kwargs: Any) -> T:
