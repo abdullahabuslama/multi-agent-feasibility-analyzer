@@ -136,6 +136,7 @@ its file.
 ├── data/
 │   └── knowledge_base/       # Synthetic company documents used by RAG
 ├── docs/                     # Developer docs and the project proposal (PDF)
+│   └── project/              # Presentation, full documentation, infographic
 ├── src/
 │   ├── agents/
 │   │   ├── base.py           # BaseAgent contract + build_agent factory
@@ -468,6 +469,9 @@ The proposal is in
 | [docs/financial-calculation-methodology.md](docs/financial-calculation-methodology.md) | Payback, ROI, and TCO formulas |
 | [docs/testing.md](docs/testing.md) | How the tests stay offline, and what they cover |
 | [docs/research/web_search_selection.md](docs/research/web_search_selection.md) | Why web search uses Exa |
+| [docs/project/project-documentation.pdf](docs/project/project-documentation.pdf) | Full project documentation (PDF) |
+| [docs/project/feasibility-presentation.pptx](docs/project/feasibility-presentation.pptx) | Project presentation slides |
+| [docs/project/project-infographic.png](docs/project/project-infographic.png) | One-page project overview |
 
 ---
 
