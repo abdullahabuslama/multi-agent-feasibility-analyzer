@@ -16,6 +16,9 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
     PIP_NO_CACHE_DIR=1 \
     FASTEMBED_CACHE_PATH=/app/.cache/fastembed \
+    # Fewer glibc memory pools: Python with many threads (parallel agents)
+    # otherwise holds much more memory than it uses. The free host has 512 MB.
+    MALLOC_ARENA_MAX=2 \
     PORT=7860
 
 # Run as a normal user, not root.

@@ -12,7 +12,20 @@ from src.tools import resolve_tools
 from src.utils.errors import ErrorCategory, classify_error, extract_retry_after
 from src.utils.key_pool import FAILOVER_ERRORS
 from config.settings import get_settings
-from src.utils.llm import MAX_RETRIES, POOLED_KEY_RETRIES, AllOptionsFailedError, FailoverChain, get_chat_model
+from src.utils.llm import (
+    MAX_RETRIES,
+    POOLED_KEY_RETRIES,
+    AllOptionsFailedError,
+    FailoverChain,
+    LazyChatModel,
+    get_chat_model,
+)
+
+
+def _build_every_option(chain: RunnableWithFallbacks) -> None:
+    """Fallback options are built only when first used; build them all to inspect them."""
+    for option in chain.runnables:
+        option.model
 
 
 class _Answer(BaseModel):
@@ -47,6 +60,7 @@ def test_several_keys_give_a_fallback_chain_in_slot_order(built_models, monkeypa
     monkeypatch.setenv("GROQ_API_KEY_3", "key-3")
 
     model = get_chat_model({"provider": "groq", "model": "m", "temperature": 0.1}, key_slot=1)
+    _build_every_option(model)
 
     assert isinstance(model, RunnableWithFallbacks)
     assert [call["api_key"] for call in built_models] == ["key-2", "key-3", "key-1"]
@@ -143,7 +157,7 @@ def test_fallback_models_come_after_every_key_of_the_main_model(built_models, mo
     monkeypatch.setenv("LLM_FALLBACK_MODELS", "small-model, other-model")
     get_settings.cache_clear()
 
-    get_chat_model({"temperature": 0}, key_slot=1)
+    _build_every_option(get_chat_model({"temperature": 0}, key_slot=1))
 
     assert [(call["model"], call["api_key"]) for call in built_models] == [
         ("openai/gpt-oss-120b", "key-2"),
@@ -179,7 +193,7 @@ def test_when_every_option_fails_the_shortest_wait_is_reported() -> None:
 
 def test_a_fallback_on_another_provider_gets_its_own_settings(built_models, monkeypatch) -> None:
     monkeypatch.setenv("GROQ_API_KEY_2", "groq-2")
-    get_chat_model(
+    chain = get_chat_model(
         {
             "provider": "OpenRouter",
             "model": "big:free",
@@ -189,9 +203,52 @@ def test_a_fallback_on_another_provider_gets_its_own_settings(built_models, monk
         },
         key_slot=1,
     )
+    _build_every_option(chain)
 
     assert [(c["model_provider"], c["model"], c["api_key"], c["max_tokens"]) for c in built_models] == [
         ("OpenRouter", "big:free", "test-openrouter_api_key", 8192),
         ("groq", "small-model", "groq-2", 2000),
         ("groq", "small-model", "test-groq_api_key", 2000),
     ]
+
+
+def test_fallback_options_are_built_only_when_needed(built_models, monkeypatch) -> None:
+    # Building all options up front cost about 90 MB on a 512 MB host.
+    monkeypatch.setenv("GROQ_API_KEY_2", "key-2")
+    monkeypatch.setenv("GROQ_API_KEY_3", "key-3")
+    chain = get_chat_model({"provider": "groq", "model": "m"})
+    assert built_models == []
+
+    assert chain.invoke("hi").content == "test-groq_api_key"  # the first option answers
+
+    assert [call["api_key"] for call in built_models] == ["test-groq_api_key"]
+
+
+class _Client:
+    """Stands in for a provider client: records what was applied to it."""
+
+    def __init__(self, applied: list[str]) -> None:
+        self.applied = applied
+
+    def bind_tools(self, tools: list[Any]) -> "_Client":
+        self.applied.append("bind_tools")
+        return self
+
+    def with_structured_output(self, schema: type) -> "_Client":
+        self.applied.append("with_structured_output")
+        return self
+
+
+def test_tool_and_structured_variants_share_one_client() -> None:
+    created: list[_Client] = []
+    applied: list[str] = []
+    option = LazyChatModel(lambda: created.append(_Client(applied)) or created[-1])
+
+    tools_variant = option.bind_tools([])
+    structured_variant = option.with_structured_output(_Answer)
+    assert created == []  # nothing built yet
+
+    tools_variant.model, structured_variant.model, option.model
+
+    assert len(created) == 1
+    assert applied == ["bind_tools", "with_structured_output"]
