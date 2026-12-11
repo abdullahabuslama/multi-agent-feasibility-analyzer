@@ -175,3 +175,23 @@ def test_when_every_option_fails_the_shortest_wait_is_reported() -> None:
         chain.invoke("hi")
     assert extract_retry_after(raised.value) == 7.0
     assert classify_error(raised.value).category == ErrorCategory.RATE_LIMIT
+
+
+def test_a_fallback_on_another_provider_gets_its_own_settings(built_models, monkeypatch) -> None:
+    monkeypatch.setenv("GROQ_API_KEY_2", "groq-2")
+    get_chat_model(
+        {
+            "provider": "OpenRouter",
+            "model": "big:free",
+            "max_tokens": 8192,
+            "fallback_models": ["groq:small-model"],
+            "fallback_overrides": {"max_tokens": 2000},
+        },
+        key_slot=1,
+    )
+
+    assert [(c["model_provider"], c["model"], c["api_key"], c["max_tokens"]) for c in built_models] == [
+        ("OpenRouter", "big:free", "test-openrouter_api_key", 8192),
+        ("groq", "small-model", "groq-2", 2000),
+        ("groq", "small-model", "test-groq_api_key", 2000),
+    ]

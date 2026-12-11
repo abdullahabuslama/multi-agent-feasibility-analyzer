@@ -289,7 +289,7 @@ Supervisor → [technical, financial, competitor]   (Stage 1 — parallel)
 Stage 1 → risk                                      (Stage 2)
 risk → validator                                    (Stage 3 — review agent alone)
 validator → Router
-  ├─ revision requested AND revision_count ≤ max_revisions (2)
+  ├─ revision requested AND revision_count ≤ max_revisions (1)
   │      → rerun earliest stage containing requested agent
   └─ approved OR max_revisions reached
      → reporter                                     (Stage 4)
@@ -303,7 +303,7 @@ reporter → END
 | Node wiring | `StateGraph.add_edge()` / `add_conditional_edges()` | `src/orchestrator/graph.py` |
 | Stage parallelism | Fully connected between stages | `src/orchestrator/graph.py` |
 | Revision loop | Conditional edge via `route_after_review()` | `src/orchestrator/router.py` |
-| Max revisions | `workflow.review.max_revisions` (default: 2) | `config/tasks.yaml` |
+| Max revisions | `workflow.review.max_revisions` (set to 1) | `config/tasks.yaml` |
 | Review agent constraint | Alone in its stage (validated by `config/models.py`) | `config/models.py` |
 | Event emission | `publish_node_events()` decorator | `src/orchestrator/events.py` |
 | Node timing/logging | `trace_node()` decorator | `src/utils/logger.py` |

@@ -64,7 +64,7 @@ flowchart LR
 4. **Validator** checks the evidence, numbers, and assumptions. It can send
    work back to specific agents. The workflow then re-runs the **earliest
    stage that has a flagged agent**, and the later stages follow. This
-   happens at most `max_revisions` times (2).
+   happens at most `max_revisions` times (1).
 5. **Reporter** writes the final report. Code adds the weighted overall
    score (0-10) and a "Key numbers" section, so these numbers never pass
    through the LLM.
@@ -375,6 +375,19 @@ lane is blocked, it moves to the next free one.
 
 **One key per provider still works.** Extra keys only spread the rate
 limits, so the three parallel analysts do not share one key.
+
+**Fallback models.** Providers count daily limits per model, so after all
+keys of the main model, an agent tries other models:
+
+- Groq agents (supervisor, financial, competitor) fall back to
+  `LLM_FALLBACK_MODELS` (`openai/gpt-oss-20b`, `qwen/qwen3.8-27b`).
+- Risk, validator and reporter start on OpenRouter and fall back to Groq's
+  three models (`fallback_models` in `config/agents.yaml`). Groq's free tier
+  allows 8,000 tokens per request, answer budget included, so those fallbacks
+  get a smaller `max_tokens` (`fallback_overrides`), and the findings these
+  agents read are shortened (`serialize_finding` in `src/utils/post_processing.py`).
+- When every option fails, the error says how many were tried and gives the
+  shortest wait among them.
 
 Code: `src/utils/key_pool.py`, `PROVIDER_KEY_ENV` and `api_keys()` in
 `config/settings.py`, `get_chat_model` in `src/utils/llm.py`.

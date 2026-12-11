@@ -89,7 +89,7 @@ Supervisor --> [technical, financial, competitor] (Stage 1 — parallel)
 Stage 1 → risk (Stage 2)
 risk → validator (Stage 3 — review agent alone)
 validator → Router
-    ├─ revision requested AND revision_count ≤ max_revisions (2)
+    ├─ revision requested AND revision_count ≤ max_revisions (1)
     │   → rerun earliest stage containing requested agent
     │   → after rerun: loop back to validator
     └─ approved OR max_revisions reached

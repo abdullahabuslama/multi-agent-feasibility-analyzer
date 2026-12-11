@@ -35,7 +35,12 @@ USER user
 
 # Build the knowledge base into the image. The embedding model and the
 # Qdrant index are then ready at start, with no download and no ingest.
-RUN python -m src.memory.ingest --rebuild
+# The model download from Hugging Face sometimes fails on a busy build
+# server, so try a few times before failing the build.
+RUN for attempt in 1 2 3 4 5; do \
+        python -m src.memory.ingest --rebuild && exit 0; \
+        echo "Ingest failed (attempt $attempt), retrying in 20s"; sleep 20; \
+    done; exit 1
 
 EXPOSE 7860
 # One worker only: runs are threads in this process, and local Qdrant and

@@ -145,6 +145,9 @@ def _finalize_finding(
             )
         )
 
+    # Most severe first: other agents read only the first few risks.
+    deduped_risks.sort(key=lambda item: _LEVEL_POINTS[item.severity], reverse=True)
+
     evidence, _ = verify_evidence(finding.evidence, observed_sources)
     score = round(finding.score, 1) if finding.score is not None else None
     summary = finding.summary.strip() or "Risk analysis completed."
