@@ -17,7 +17,7 @@ from langchain_core.messages import HumanMessage
 from langchain_core.runnables import Runnable, RunnableConfig, RunnableLambda, RunnableWithFallbacks
 from pydantic import BaseModel
 
-from config.settings import get_settings
+from config.settings import PROVIDER_KEY_ENV, get_settings
 from src.utils.errors import (
     ErrorCategory,
     ProviderRetryExhaustedError,
@@ -82,25 +82,48 @@ def get_chat_model(llm_params: dict[str, Any] | None = None, key_slot: int = 0) 
     daily limits per model, so a fallback model still works on a key whose
     main model is used up for the day.
 
-    Fallback models come from the agent's `llm.fallback_models` in
-    `config/agents.yaml`. An agent on the default model gets
-    `LLM_FALLBACK_MODELS` from `.env` unless it names its own.
+    Fallbacks come from the agent's `llm.fallback_models` in
+    `config/agents.yaml`; an agent on the default model gets
+    `LLM_FALLBACK_MODELS` from `.env` unless it names its own. A fallback is
+    "model" (same provider) or "provider:model", e.g. "groq:openai/gpt-oss-20b".
+    `llm.fallback_overrides` changes settings for the fallbacks only, such as
+    a smaller `max_tokens` for a provider with smaller limits.
     """
     settings = get_settings()
     params = dict(llm_params or {})
     uses_default_model = "model" not in params
     model = params.pop("model", settings.llm_model)
     provider = params.pop("provider", settings.llm_provider)
-    fallback_models = params.pop("fallback_models", settings.fallback_models if uses_default_model else [])
-    keys = keys_in_failover_order(provider, key_slot)
-    options = [(name, key) for name in [model, *fallback_models] for key in keys]
+    fallbacks = params.pop("fallback_models", settings.fallback_models if uses_default_model else [])
+    overrides = params.pop("fallback_overrides", {})
+    fallback_params = {**params, **overrides}
+    specs = [(provider, model, params), *((*_split_fallback(name, provider), fallback_params) for name in fallbacks)]
+    options = [
+        (spec_provider, spec_model, spec_params, key)
+        for spec_provider, spec_model, spec_params in specs
+        for key in keys_in_failover_order(spec_provider, key_slot)
+    ]
     retries = MAX_RETRIES if len(options) == 1 else POOLED_KEY_RETRIES
-    params = {"max_retries": retries, **params}
-    models = [init_chat_model(name, model_provider=provider, api_key=key, **params) for name, key in options]
-    logger.debug("Model %s/%s: key slot %d, %d options in all", provider, model, key_slot % len(keys), len(options))
+    models = [
+        init_chat_model(name, model_provider=prov, api_key=key, **{"max_retries": retries, **opts})
+        for prov, name, opts, key in options
+    ]
+    logger.debug("Model %s/%s: key slot %d, %d options in all", provider, model, key_slot, len(options))
     if len(models) == 1:
         return models[0]
     return FailoverChain(runnable=models[0], fallbacks=models[1:], exceptions_to_handle=FAILOVER_ERRORS)
+
+
+def _split_fallback(name: str, default_provider: str) -> tuple[str, str]:
+    """("groq", "openai/gpt-oss-20b") from "groq:openai/gpt-oss-20b"; a bare model keeps the provider.
+
+    Only a known provider counts as a prefix: OpenRouter model names contain
+    ":" too (":free").
+    """
+    prefix, _, rest = name.partition(":")
+    if rest and prefix.lower() in PROVIDER_KEY_ENV:
+        return prefix, rest
+    return default_provider, name
 
 
 class FailoverChain(RunnableWithFallbacks):
