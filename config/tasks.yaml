@@ -18,7 +18,9 @@ workflow:
   # workflow moves on anyway.
   review:
     agent: validator
-    max_revisions: 2
+    # One round only: each round reruns three to five agents, and the free
+    # API limits are what runs out first.
+    max_revisions: 1
 
 # How the overall feasibility score (0-10) in the report is built from the
 # analysts' scores (proposal section 8). The weights do not need to add up

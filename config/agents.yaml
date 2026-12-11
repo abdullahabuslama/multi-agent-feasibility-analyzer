@@ -93,17 +93,26 @@ risk:
   tools: [search_company_docs, web_search]
   key_slot: 1
   llm:
-    # Risk reads every other finding plus its own research. That request is
-    # bigger than Groq's free tier allows (8,000 tokens per minute per key),
-    # so Groq refuses it with 413 on every key. OpenRouter's model has a
-    # 1M-token context. Slot 1, so it does not spend the Technical agent's
-    # OpenRouter key (slot 0).
+    # Risk reads every other finding plus its own research, so OpenRouter's
+    # model (1M-token context) is its first choice. Slot 1, so it does not
+    # spend the Technical agent's OpenRouter key (slot 0).
     model: nvidia/nemotron-3.5-super-vl:free
     provider: OpenRouter
     temperature: 0.1
     # The model thinks before it answers, and the thinking counts against
     # max_tokens. With 2,500 it often ran out before writing any JSON.
     max_tokens: 8192
+    # When OpenRouter's daily limit is used up, fall back to Groq's three
+    # models. Groq's free tier counts the answer budget (max_tokens) in its
+    # 8,000-token limit per request, so the fallbacks get a smaller one.
+    # Other findings reach this agent shortened (post_processing.serialize_finding)
+    # so the request fits.
+    fallback_models: &groq_fallbacks
+      - groq:openai/gpt-oss-120b
+      - groq:openai/gpt-oss-20b
+      - groq:qwen/qwen3.8-27b
+    fallback_overrides:
+      max_tokens: 3000
 
 validator:
   class_path: src.agents.validator.ValidatorAgent
@@ -118,12 +127,15 @@ validator:
   tools: []
   key_slot: 1
   llm:
-    # Reads every finding at once: too big for Groq's free tier (413), like Risk.
+    # Reads every finding at once, so OpenRouter first, like Risk.
     model: nvidia/nemotron-3.5-super-vl:free
     provider: OpenRouter
     temperature: 0.0
     # The model's thinking counts against max_tokens, so leave room for it.
     max_tokens: 8192
+    fallback_models: *groq_fallbacks
+    fallback_overrides:
+      max_tokens: 2000
 
 reporter:
   class_path: src.agents.reporter.ReporterAgent
@@ -138,9 +150,12 @@ reporter:
   tools: []
   key_slot: 2
   llm:
-    # Reads every finding at once: too big for Groq's free tier (413), like Risk.
+    # Reads every finding at once, so OpenRouter first, like Risk.
     model: nvidia/nemotron-3.5-super-vl:free
     provider: OpenRouter
     temperature: 0.3
     # Thinking plus the full Markdown report.
     max_tokens: 12000
+    fallback_models: *groq_fallbacks
+    fallback_overrides:
+      max_tokens: 3200
