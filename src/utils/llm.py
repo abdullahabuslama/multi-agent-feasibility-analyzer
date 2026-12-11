@@ -10,6 +10,7 @@ first and moves to the next key on a rate limit (see `src/utils/key_pool.py`).
 """
 
 import time
+from functools import partial
 from typing import Any, Callable, TypeVar
 
 from langchain.chat_models import init_chat_model
@@ -103,15 +104,57 @@ def get_chat_model(llm_params: dict[str, Any] | None = None, key_slot: int = 0) 
         for spec_provider, spec_model, spec_params in specs
         for key in keys_in_failover_order(spec_provider, key_slot)
     ]
-    retries = MAX_RETRIES if len(options) == 1 else POOLED_KEY_RETRIES
+    logger.debug("Model %s/%s: key slot %d, %d options in all", provider, model, key_slot, len(options))
+    if len(options) == 1:
+        prov, name, opts, key = options[0]
+        return init_chat_model(name, model_provider=prov, api_key=key, **{"max_retries": MAX_RETRIES, **opts})
     models = [
-        init_chat_model(name, model_provider=prov, api_key=key, **{"max_retries": retries, **opts})
+        LazyChatModel(partial(init_chat_model, name, model_provider=prov, api_key=key,
+                              **{"max_retries": POOLED_KEY_RETRIES, **opts}))
         for prov, name, opts, key in options
     ]
-    logger.debug("Model %s/%s: key slot %d, %d options in all", provider, model, key_slot, len(options))
-    if len(models) == 1:
-        return models[0]
     return FailoverChain(runnable=models[0], fallbacks=models[1:], exceptions_to_handle=FAILOVER_ERRORS)
+
+
+class LazyChatModel(Runnable):
+    """A chat model that is only created when it is first called.
+
+    An agent has up to 12 options (models x keys) and a run usually needs
+    one or two. Creating all of them up front cost about 90 MB, which pushed
+    the 512 MB free container out of memory.
+
+    `bind_tools` and `with_structured_output` are recorded and applied when
+    the model is created. All variants share one underlying client.
+    """
+
+    def __init__(self, build: Callable[[], Runnable], steps: tuple = (), shared: dict | None = None) -> None:
+        self._build = build
+        self._steps = steps
+        self._shared = shared if shared is not None else {}
+        self._ready: Runnable | None = None
+
+    @property
+    def model(self) -> Runnable:
+        if self._ready is None:
+            if "base" not in self._shared:
+                self._shared["base"] = self._build()
+            runnable = self._shared["base"]
+            for method, args, kwargs in self._steps:
+                runnable = getattr(runnable, method)(*args, **kwargs)
+            self._ready = runnable
+        return self._ready
+
+    def invoke(self, input: Any, config: RunnableConfig | None = None, **kwargs: Any) -> Any:
+        return self.model.invoke(input, config, **kwargs)
+
+    def bind_tools(self, *args: Any, **kwargs: Any) -> Runnable:
+        return self._with_step("bind_tools", args, kwargs)
+
+    def with_structured_output(self, *args: Any, **kwargs: Any) -> Runnable:
+        return self._with_step("with_structured_output", args, kwargs)
+
+    def _with_step(self, method: str, args: tuple, kwargs: dict) -> "LazyChatModel":
+        return LazyChatModel(self._build, (*self._steps, (method, args, kwargs)), self._shared)
 
 
 def _split_fallback(name: str, default_provider: str) -> tuple[str, str]:
