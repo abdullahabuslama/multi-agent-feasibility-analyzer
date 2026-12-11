@@ -77,7 +77,7 @@ The graph is built once (cached via `lru_cache` in `dependencies.py`):
 │     - workflow.entry: supervisor                            │
 │     - workflow.stages: [[technical, financial, competitor], │
 │                        [risk], [validator], [reporter]]     │
-│     - workflow.review: {agent: validator, max_revisions: 2} │
+│     - workflow.review: {agent: validator, max_revisions: 1} │
 │         │                                                   │
 │         ▼                                                   │
 │  2. For each agent name:                                    │

@@ -349,7 +349,7 @@ Supervisor → [technical, financial, competitor]  (parallel)
 Stage 1 → risk                                    (Stage 2)
 risk → validator                                   (Stage 3, review agent alone)
 validator → router (revise or continue)
-  └─ revision requested AND count ≤ max_revisions (2) → rerun earliest requested stage
+  └─ revision requested AND count ≤ max_revisions (1) → rerun earliest requested stage
   └─ approved / max reached → reporter             (Stage 4)
 reporter → END
 ```
