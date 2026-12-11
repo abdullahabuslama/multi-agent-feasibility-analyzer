@@ -79,8 +79,41 @@ def append_unique(values: list[str], item: str) -> list[str]:
     return dedupe_strings([*values, item])
 
 
+# How much text of another agent's finding the Risk, Validator and Reporter
+# agents get. They need the claims, numbers and sources, not every word.
+# The limits keep their whole request inside Groq's free tier (8,000 tokens
+# per request), so they can fall back to Groq when OpenRouter is used up.
+MAX_TEXT_CHARACTERS = 160
+MAX_SNIPPET_CHARACTERS = 100
+# Lists keep their first items only. Agents put the most important first
+# (the Risk agent sorts its register by severity).
+MAX_LIST_ITEMS = 6
+
+
 def serialize_finding(finding: AgentFinding) -> str:
-    """Dump a finding to compact JSON, omitting None and empty collections to save tokens."""
+    """A finding as compact JSON for other agents to read.
+
+    No empty fields; long texts, evidence quotes and lists shortened.
+    """
     raw = finding.model_dump(exclude_none=True)
-    compact = {k: v for k, v in raw.items() if v not in ([], {}, "")}
-    return json.dumps(compact, ensure_ascii=False)
+    compact = {key: value for key, value in raw.items() if value not in ([], {}, "")}
+    compact["evidence"] = [
+        {"source": item["source"], "snippet": _shorten(item["snippet"], MAX_SNIPPET_CHARACTERS)}
+        for item in compact.get("evidence", [])
+    ] or None
+    return json.dumps(_shorten_texts({k: v for k, v in compact.items() if v is not None}), ensure_ascii=False)
+
+
+def _shorten_texts(value):
+    """Shorten every long string inside `value`, however deeply nested."""
+    if isinstance(value, str):
+        return _shorten(value, MAX_TEXT_CHARACTERS)
+    if isinstance(value, list):
+        return [_shorten_texts(item) for item in value[:MAX_LIST_ITEMS]]
+    if isinstance(value, dict):
+        return {key: _shorten_texts(item) for key, item in value.items()}
+    return value
+
+
+def _shorten(text: str, limit: int) -> str:
+    return text if len(text) <= limit else text[: limit - 1].rstrip() + "…"
