@@ -9,10 +9,10 @@ from pydantic import BaseModel
 
 import src.utils.llm as llm_module
 from src.tools import resolve_tools
-from src.utils.errors import ErrorCategory, classify_error
+from src.utils.errors import ErrorCategory, classify_error, extract_retry_after
 from src.utils.key_pool import FAILOVER_ERRORS
 from config.settings import get_settings
-from src.utils.llm import MAX_RETRIES, POOLED_KEY_RETRIES, FailoverChain, get_chat_model
+from src.utils.llm import MAX_RETRIES, POOLED_KEY_RETRIES, AllOptionsFailedError, FailoverChain, get_chat_model
 
 
 class _Answer(BaseModel):
@@ -104,11 +104,12 @@ class _FailingModel(FakeListChatModel):
         raise self.error
 
 
-def _groq_error(cls_name: str, status: int) -> Exception:
+def _groq_error(cls_name: str, status: int, retry_after: str | None = None) -> Exception:
     import groq
     import httpx
 
-    response = httpx.Response(status, request=httpx.Request("POST", "https://api.groq.com"))
+    headers = {"retry-after": retry_after} if retry_after else {}
+    response = httpx.Response(status, headers=headers, request=httpx.Request("POST", "https://api.groq.com"))
     return getattr(groq, cls_name)(f"Error code: {status}", response=response, body=None)
 
 
@@ -161,3 +162,16 @@ def test_an_agent_with_its_own_model_gets_no_default_fallbacks(built_models, mon
     get_chat_model({"provider": "OpenRouter", "model": "big-model"})
 
     assert [call["model"] for call in built_models] == ["big-model"]
+
+
+def test_when_every_option_fails_the_shortest_wait_is_reported() -> None:
+    # The main model is out for the day; a fallback only hit its per-minute limit.
+    chain = FailoverChain(
+        runnable=_FailingModel(responses=["-"], error=_groq_error("RateLimitError", 429, retry_after="1608")),
+        fallbacks=[_FailingModel(responses=["-"], error=_groq_error("RateLimitError", 429, retry_after="7"))],
+        exceptions_to_handle=FAILOVER_ERRORS,
+    )
+    with pytest.raises(AllOptionsFailedError, match="All 2 model/key options failed") as raised:
+        chain.invoke("hi")
+    assert extract_retry_after(raised.value) == 7.0
+    assert classify_error(raised.value).category == ErrorCategory.RATE_LIMIT
